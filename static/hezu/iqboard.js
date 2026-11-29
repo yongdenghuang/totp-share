@@ -136,24 +136,37 @@
     if (S.configured === false) return setKids(view, setupCard());
     if (S.configured === null) return setKids(view, h('div', { class: 'group' }, h('div', { class: 'empty', text: S.error || '加载中…' })));
     const list = sorted().filter(a => !S.filter || a.iq.label === S.filter);
+    const plusN = S.accounts.filter(isPlus).length;
     setKids(view,
       counts(),
       planCard(),
       S.error ? h('div', { class: 'banner bad' }, S.error) : null,
       h('div', { class: 'group' },
-        h('div', { class: 'group-head' }, h('span', { class: 'group-title', text: '账号' }), h('span', { class: 'pill', text: list.length + ' 个' }),
+        h('div', { class: 'group-head' }, h('span', { class: 'group-title', text: showPlus ? '账号' : 'Pro 账号' }), h('span', { class: 'pill', text: list.length + ' 个' }),
+          plusN ? h('button', { class: 'btn small gpt-plus-toggle', type: 'button', onclick: toggleShowPlus, text: showPlus ? '隐藏 Plus 账号' : '显示 Plus 账号（' + plusN + '）' }) : null,
           h('span', { class: 'group-sum', text: '智商状态看最近一次糖果题（正确答案 21）；连续答错 3 次标记降智' })),
         list.length ? h('div', { class: 'gpt-list' }, list.map(accountRow))
           : h('div', { class: 'empty', text: S.accounts.length ? '没有这一类的账号。' : 'sub2api 里还没有 GPT 账号，点右上角「授权登录」添加。' })));
   }
 
+  // 主要看 Pro 账号：Plus 账号默认收起来，点「显示 Plus 账号」才出来（记在这个浏览器里）
+  const isPlus = a => /^plus/i.test(a.plan || '');
+  let showPlus = false;
+  try { showPlus = localStorage.getItem('gpt.showPlus') === '1'; } catch (e) { /* 隐私模式 */ }
+  function toggleShowPlus() {
+    showPlus = !showPlus;
+    try { localStorage.setItem('gpt.showPlus', showPlus ? '1' : '0'); } catch (e) { /* 隐私模式 */ }
+    render();
+  }
+  const visible = () => S.accounts.filter(a => showPlus || !isPlus(a));
+
   function sorted() {
     const order = { '降智': 0, '待确认': 1, '正常': 2 };
-    return S.accounts.slice().sort((a, b) => (order[a.iq.label] ?? 3) - (order[b.iq.label] ?? 3) || a.name.localeCompare(b.name));
+    return visible().sort((a, b) => (order[a.iq.label] ?? 3) - (order[b.iq.label] ?? 3) || a.name.localeCompare(b.name));
   }
 
   function counts() {
-    const n = l => S.accounts.filter(a => a.iq.label === l).length;
+    const n = l => visible().filter(a => a.iq.label === l).length;
     const tile = (l, cls) => h('button', { class: 'tile gpt-count ' + cls + (S.filter === l ? ' on' : ''), type: 'button', onclick: () => { S.filter = S.filter === l ? '' : l; render(); } },
       h('div', { class: 'k', text: l }), h('div', { class: 'v', text: String(n(l)) }), h('div', { class: 's', text: S.filter === l ? '再点一下显示全部' : '点一下只看这一类' }));
     return h('div', { class: 'tiles gpt-tiles' }, tile('正常', 'good'), tile('降智', 'bad'), tile('待确认', 'muted'));

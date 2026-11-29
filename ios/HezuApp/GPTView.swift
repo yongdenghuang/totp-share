@@ -49,9 +49,9 @@ final class GPTStore: ObservableObject {
         }
     }
 
-    var counts: (ok: Int, bad: Int, unknown: Int) {
+    func counts(_ list: [JSON]) -> (ok: Int, bad: Int, unknown: Int) {
         var o = 0, b = 0, u = 0
-        for a in accounts { switch a.dict("iq").str("label") { case "正常": o += 1; case "降智": b += 1; default: u += 1 } }
+        for a in list { switch a.dict("iq").str("label") { case "正常": o += 1; case "降智": b += 1; default: u += 1 } }
         return (o, b, u)
     }
 }
@@ -83,6 +83,7 @@ struct GPTView: View {
     @State private var adding = false
     @State private var showConfig = false
     @State private var filter = ""
+    @AppStorage("gpt.showPlus") private var showPlus = false   // 主要看 Pro 账号，Plus 默认收起来
     @State private var minutesText = ""
     @FocusState private var minutesFocused: Bool
 
@@ -107,7 +108,11 @@ struct GPTView: View {
                         .tintedRow(iqColor(a.dict("iq").str("label")))
                 }
                 if store.loaded && store.accounts.isEmpty { Text("sub2api 里还没有 GPT 账号，点右上角 ＋ 授权登录。").foregroundStyle(.secondary) }
-            } header: { Text("账号") } footer: { Text("智商状态看最近一次糖果题：答对是「正常」，答错是「降智」，请求失败或还没测是「待确认」。连续答错 3 次会被标记。") }
+                if plusCount > 0 {
+                    Button(showPlus ? "隐藏 Plus 账号" : "显示 Plus 账号（\(plusCount)）") { withAnimation { showPlus.toggle() } }
+                        .font(.subheadline)
+                }
+            } header: { Text(showPlus ? "账号" : "Pro 账号") } footer: { Text("智商状态看最近一次糖果题：答对是「正常」，答错是「降智」，请求失败或还没测是「待确认」。连续答错 3 次会被标记。") }
             if let e = store.error { ErrorBanner(message: e) { Task { await store.load() } } }
         }
         .listStyle(.insetGrouped)
@@ -120,14 +125,18 @@ struct GPTView: View {
         }
     }
 
+    private func isPlus(_ a: JSON) -> Bool { a.str("plan").lowercased().hasPrefix("plus") }
+    private var plusCount: Int { store.accounts.filter(isPlus).count }
+    private var visible: [JSON] { store.accounts.filter { showPlus || !isPlus($0) } }
+
     private var shown: [JSON] {
         let order = ["降智": 0, "待确认": 1, "正常": 2]
-        return store.accounts.filter { filter.isEmpty || $0.dict("iq").str("label") == filter }
+        return visible.filter { filter.isEmpty || $0.dict("iq").str("label") == filter }
             .sorted { (order[$0.dict("iq").str("label")] ?? 3, $0.str("name")) < (order[$1.dict("iq").str("label")] ?? 3, $1.str("name")) }
     }
 
     private var header: some View {
-        let c = store.counts
+        let c = store.counts(visible)
         return HStack(spacing: 10) {
             countBox("正常", c.ok, .good)
             countBox("降智", c.bad, .bad)
