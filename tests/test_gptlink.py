@@ -40,6 +40,8 @@ class FakeSub2api:
             self.plans.append(dict(body, id=1)); return self.plans[-1]
         if path.startswith("/api/v1/admin/iqtest/plans/") and method == "PUT":
             self.plans[0] = dict(body, id=1); return self.plans[0]
+        if path.endswith("/sessions/revoke"):
+            return {"devices": [], "fetched_at": 2}
         if path.endswith("/sessions"):
             return {"devices": [{"display_name": "Mac", "clients": ["Codex"], "city": "Honolulu", "last_signed_in_at": 1795536860}], "fetched_at": 1}
         if path.endswith("/runs/adhoc"):
@@ -153,10 +155,27 @@ def test_connection_is_reused_and_recovers():
         srv.shutdown()
 
 
-def test_sessions_read_only(ctx, monkeypatch):
-    # 登录设备：转给 sub2api 的只读接口，不提供任何登出
+def test_sessions_cached_summary_and_revoke(ctx, monkeypatch):
+    # 登录设备：列表上的数量走缓存；退出设备转给 sub2api，并把缓存换成退出后的列表
     fake = setup(ctx, monkeypatch)
-    d = call(ctx.admin(), "get", f"{API}/accounts/7/sessions").get_json()
+    gptlink._sessions.clear()
+    a = ctx.admin()
+    d = call(a, "get", f"{API}/accounts/7/sessions").get_json()
     assert d["ok"] and d["sessions"]["devices"][0]["clients"] == ["Codex"]
     assert fake.calls[-1][:2] == ("GET", "/api/v1/admin/openai/accounts/7/sessions")
-    assert call(ctx.admin(), "post", f"{API}/accounts/7/sessions").status_code == 405
+    n = len(fake.calls)
+    call(a, "get", f"{API}/accounts/7/sessions")
+    assert len(fake.calls) == n                       # 10 分钟内用缓存
+    call(a, "get", f"{API}/accounts/7/sessions?fresh=1")
+    assert len(fake.calls) == n + 1
+    assert call(a, "post", f"{API}/accounts/7/sessions/revoke", json={}).status_code == 400
+    r = call(a, "post", f"{API}/accounts/7/sessions/revoke", json={"session_id": "us_x"}).get_json()
+    assert r["ok"] and r["sessions"]["devices"] == []
+    assert fake.calls[-1][:3] == ("POST", "/api/v1/admin/openai/accounts/7/sessions/revoke", {"session_id": "us_x"})
+    assert call(a, "get", f"{API}/accounts/7/sessions").get_json()["sessions"]["devices"] == []
+
+
+def test_sessions_brief_flags_other_places():
+    data = {"devices": [{"city": "Honolulu", "country": "US"}, {"city": "Honolulu", "country": "US"}, {"city": "Moscow", "country": "RU"}, {}]}
+    assert gptlink.sessions_brief(data) == {"n": 4, "odd": 1, "usual": "Honolulu, US"}
+    assert gptlink.sessions_brief(None) == {"n": 0, "odd": 0, "usual": ""}

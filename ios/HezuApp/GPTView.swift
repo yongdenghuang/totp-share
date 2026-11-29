@@ -13,6 +13,8 @@ final class GPTStore: ObservableObject {
     @Published var loaded = false
     @Published var runID: Int?
     @Published var run: JSON = [:]
+    /// 账号 id → 登录设备概况 {n, odd, usual} 或 {error}（服务器缓存 10 分钟）
+    @Published var devices: [String: JSON] = [:]
 
     /// fresh=false：用服务器 15 秒内的缓存（刚打开页面时），其余时候都拿最新的
     func load(fresh: Bool = true) async {
@@ -27,6 +29,7 @@ final class GPTStore: ObservableObject {
             accounts = try await a.list("accounts")
             plan = (try? await p.dict("plan")) ?? [:]
             error = nil
+            Task { if let d = try? await api.get("/api/app/gpt/sessions/summary" + q) { devices = d.dict("counts").compactMapValues { $0 as? JSON } } }
         } catch { self.error = error.localizedDescription }
         loaded = true
     }
@@ -206,6 +209,7 @@ struct GPTView: View {
 /// 列表里的一个账号
 struct GPTRow: View {
     let a: JSON
+    @EnvironmentObject var store: GPTStore
     var body: some View {
         let iq = a.dict("iq")
         VStack(alignment: .leading, spacing: 7) {
@@ -222,6 +226,10 @@ struct GPTRow: View {
             }
             HStack(spacing: 6) {
                 RecentDots(recent: iq["recent"] as? [Bool] ?? [])
+                if let d = store.devices[String(a.int("id"))] {
+                    if !d.str("error").isEmpty { Tag(text: "设备 ?", color: .gray) }
+                    else { Tag(text: "\(d.int("n")) 台设备" + (d.int("odd") > 0 ? " · \(d.int("odd")) 个异地" : ""), color: d.int("odd") > 0 ? .bad : .gray) }
+                }
                 ResetTag(r: a.dict("resets"))
                 Spacer()
                 if a.str("status") == "error" { Text("出错").font(.caption.weight(.semibold)).foregroundStyle(Color.bad) }
@@ -306,6 +314,8 @@ struct GPTDetail: View {
     @State private var results: [JSON] = []
     @State private var quota: JSON?
     @State private var devices: [JSON]?
+    @State private var devError: String?
+    @State private var revoking: JSON?
     @State private var busy = ""
     @State private var confirmDelete = false
 
@@ -361,15 +371,28 @@ struct GPTDetail: View {
                                 Text(signedAgo(d.int("last_signed_in_at"))).font(.caption).foregroundStyle(.secondary)
                             }
                             Text([d.str("description"), place(d)].filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(strange ? Color.bad : .secondary)
+                            if d.bool("is_current_device") {
+                                Text("sub2api 在用：这是 sub2api 调用这个账号的登录，不能退出").font(.caption2).foregroundStyle(.tertiary)
+                            }
                         }
                         .listRowBackground(strange ? Color.bad.opacity(0.08) : nil)
+                        .swipeActions {
+                            if !d.bool("is_current_device") { Button("退出", role: .destructive) { revoking = d } }
+                        }
+                        .contextMenu {
+                            if !d.bool("is_current_device") { Button(role: .destructive) { revoking = d } label: { Label("退出这台设备", systemImage: "rectangle.portrait.and.arrow.right") } }
+                        }
                     }
                     if list.isEmpty { Text("没有登录着的设备").foregroundStyle(.secondary) }
+                } else if let e = devError {
+                    Text(e).font(.caption).foregroundStyle(Color.bad)
+                } else {
+                    HStack { ProgressView(); Text("正在查…").foregroundStyle(.secondary) }
                 }
-                Button { act("devices") { devices = try await api.get("/api/app/gpt/accounts/\(id)/sessions").dict("sessions").list("devices") } } label: {
-                    HStack { Label(devices == nil ? "查看登录设备" : "重新查询", systemImage: "laptopcomputer.and.iphone"); Spacer(); if busy == "devices" { ProgressView() } }
+                Button { act("devices") { try await loadDevices(fresh: true) } } label: {
+                    HStack { Label("重新查询", systemImage: "arrow.clockwise"); Spacer(); if busy == "devices" { ProgressView() } }
                 }
-            } header: { Text("登录设备") } footer: { Text("这个 ChatGPT 账号现在在哪些设备上登录着，防止别人登录。只读，不会退出任何设备；要退出去 chatgpt.com → 设置 → 安全与登录 → 活动会话。") }
+            } header: { Text("登录设备") } footer: { Text("左滑（Mac 上右键）可以退出某台设备，对方要重新登录。查询结果缓存 10 分钟。") }
             Section {
                 ForEach(results, id: \.idKey) { r in
                     VStack(alignment: .leading, spacing: 4) {
@@ -396,10 +419,31 @@ struct GPTDetail: View {
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await loadResults(); await store.load() }
         .task { await loadResults() }
+        .task { try? await loadDevices(fresh: false) }
+        .alert("退出这台设备？", isPresented: Binding(get: { revoking != nil }, set: { if !$0 { revoking = nil } })) {
+            Button("取消", role: .cancel) {}
+            Button("退出", role: .destructive) {
+                guard let d = revoking else { return }
+                act("devices") {
+                    devices = try await api.post("/api/app/gpt/accounts/\(id)/sessions/revoke", ["session_id": d.str("session_id")]).dict("sessions").list("devices")
+                    toast.show("已退出这台设备"); await store.load()
+                }
+            }
+        } message: {
+            let d = revoking ?? [:]
+            Text([d.str("display_name"), ((d["clients"] as? [String]) ?? []).joined(separator: "、"), [d.str("city"), d.str("country")].filter { !$0.isEmpty }.joined(separator: ", ")].filter { !$0.isEmpty }.joined(separator: " · ") + "\n对方要重新输入密码和验证码才能再登录。")
+        }
         .alert("删除这个 GPT 账号？", isPresented: $confirmDelete) {
             Button("取消", role: .cancel) {}
             Button("删除", role: .destructive) { act("del") { _ = try await api.delete("/api/app/gpt/accounts/\(id)"); await store.load(); dismiss() } }
         } message: { Text("会从 sub2api 里删除这个账号，不能恢复。") }
+    }
+
+    private func loadDevices(fresh: Bool) async throws {
+        do {
+            devices = try await api.get("/api/app/gpt/accounts/\(id)/sessions" + (fresh ? "?fresh=1" : "")).dict("sessions").list("devices")
+            devError = nil
+        } catch { devError = error.localizedDescription; throw error }
     }
 
     private func loadResults() async { results = (try? await api.get("/api/app/gpt/accounts/\(id)/results").list("results")) ?? results }

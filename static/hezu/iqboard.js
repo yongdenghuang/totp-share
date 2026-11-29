@@ -91,10 +91,28 @@
       if (S.configured) {
         const [a, p] = await Promise.all([api('GET', 'accounts' + q), api('GET', 'plan' + q).catch(() => ({ plan: {} }))]);
         S.accounts = a.accounts; S.plan = p.plan || {};
+        loadDeviceCounts(q);
       }
       S.error = '';
     } catch (e) { S.error = e.message; }
     try { render(); } catch (e) { showErr(e.message + ' ' + ((e.stack || '').split('\n')[1] || '').trim()); }
+  }
+
+  // 账号列表上的登录设备数（服务器缓存 10 分钟；查完再画一次）
+  let devLoading = false;
+  function loadDeviceCounts(q) {
+    if (devLoading) return;
+    devLoading = true;
+    api('GET', 'sessions/summary' + (q || '')).then(d => { S.dev = d.counts || {}; render(); })
+      .catch(() => { S.dev = S.dev || {}; }).finally(() => { devLoading = false; });
+  }
+  function deviceChip(a) {
+    if (!S.dev) return h('span', { class: 'faint', text: '设备…' });
+    const c = S.dev[String(a.id)];
+    if (!c) return null;
+    if (c.error) return h('button', { class: 'gpt-devchip muted', type: 'button', title: c.error, text: '设备 ?', onclick: () => detail(a) });
+    return h('button', { class: 'gpt-devchip' + (c.odd ? ' odd' : ''), type: 'button', title: c.odd ? '有 ' + c.odd + ' 个登录不在常用地点（' + c.usual + '），点开看看' : '点开看登录设备',
+      onclick: () => detail(a) }, '💻 ' + c.n + ' 台设备' + (c.odd ? ' · ' + c.odd + ' 个异地' : ''));
   }
 
   // ---------- 页面 ----------
@@ -207,7 +225,7 @@
       h('div', { class: 'gpt-who' },
         h('div', null, h('b', { text: a.name || a.email }), a.plan ? h('span', { class: 'gpt-plan-tag', text: a.plan }) : null),
         a.email && a.email !== a.name ? h('button', { class: 'gpt-email', type: 'button', title: '点一下复制', text: a.email, onclick: () => copy(a.email, '邮箱') }) : null,
-        h('div', { class: 'gpt-meta' }, status, resetBadge(a.resets), a.lastUsedAt ? h('span', { class: 'faint', text: '最近使用 ' + time(a.lastUsedAt) }) : null)),
+        h('div', { class: 'gpt-meta' }, status, deviceChip(a), resetBadge(a.resets), a.lastUsedAt ? h('span', { class: 'faint', text: '最近使用 ' + time(a.lastUsedAt) }) : null)),
       h('div', { class: 'gpt-iq' },
         h('span', { class: 'gpt-badge ' + iqCls(iq.label), text: iq.label + (iq.label === '降智' && iq.consecutiveFails > 1 ? ' ×' + iq.consecutiveFails : '') }),
         dots(iq.recent)),
@@ -255,8 +273,9 @@
       }) : h('div', { class: 'faint', text: '还没有测试记录' }));
     }).catch(e => setKids(hist, h('div', { class: 'neg', text: e.message })));
     // 登录设备：点了才去 ChatGPT 查（每次都会用这个账号的令牌请求一次）
-    const devBox = h('div', { class: 'gpt-devs' }, h('div', { class: 'faint small', text: '看看这个账号现在在哪些设备上登录着（ChatGPT 设置 → 安全与登录 → 活动会话），防止别人登录。只读，不会退出任何设备。' }));
-    const devBtn = h('button', { class: 'btn small', type: 'button', text: '查看登录设备', onclick: () => loadDevices(a, devBox, devBtn) });
+    const devBox = h('div', { class: 'gpt-devs' }, h('div', { class: 'faint small', text: '加载中…' }));
+    const devBtn = h('button', { class: 'btn small', type: 'button', text: '重新查询', onclick: () => loadDevices(a, devBox, devBtn, true) });
+    loadDevices(a, devBox, devBtn, false);
     await dialog(a.name || a.email, [
       info,
       h('div', { class: 'gpt-sec' }, h('b', { text: '额度' }), refresh), quotaBox, quotaInfo,
@@ -278,30 +297,41 @@
     const d = Math.max(0, Date.now() / 1000 - sec);
     return d < 3600 ? Math.max(1, Math.round(d / 60)) + ' 分钟前' : d < 86400 ? Math.round(d / 3600) + ' 小时前' : Math.round(d / 86400) + ' 天前';
   }
-  async function loadDevices(a, box, btn) {
+  async function loadDevices(a, box, btn, fresh) {
     btn.disabled = true; btn.textContent = '查询中…';
-    try {
-      const s = (await api('GET', 'accounts/' + a.id + '/sessions')).sessions || {}, list = s.devices || [];
-      // 最常见的登录地点当作「平常的地方」，其他地点标出来
-      const placeOf = d => [d.city, d.region, d.country].filter(Boolean).join(', ');
-      const freq = {}; list.forEach(d => { const p = placeOf(d); if (p) freq[p] = (freq[p] || 0) + 1; });
-      const usual = Object.keys(freq).sort((x, y) => freq[y] - freq[x])[0] || '';
-      const odd = list.filter(d => placeOf(d) && placeOf(d) !== usual).length;
-      setKids(box,
-        h('div', { class: 'small ' + (odd ? 'neg' : 'muted'), text: list.length + ' 个登录会话' + (usual ? '，大多在 ' + usual : '') + (odd ? '；有 ' + odd + ' 个在别的地方，留意一下是不是你自己' : '') }),
-        list.map(d => {
-          const p = placeOf(d), strange = p && p !== usual;
-          return h('div', { class: 'gpt-dev' + (strange ? ' odd' : '') },
-            h('div', { class: 'gpt-dev-main' },
-              h('div', null, h('b', { text: d.display_name || '未知设备' }), (d.clients || []).map(c => h('span', { class: 'gpt-badge ' + (/codex/i.test(c) ? 'muted' : 'good'), text: c })),
-                d.is_current_device ? h('span', { class: 'gpt-badge muted', text: '查询用的会话' }) : null),
-              h('div', { class: 'small faint', text: [d.description, p].filter(Boolean).join(' · ') })),
-            h('div', { class: 'small faint r', text: '最近 ' + ago(d.last_signed_in_at) + (d.created_at ? '\n首次 ' + new Date(d.created_at * 1000).toLocaleDateString() : '') }));
-        }),
-        list.length ? null : h('div', { class: 'faint', text: '没有登录着的设备' }),
-        h('div', { class: 'faint small', text: '要退出某个设备，去 chatgpt.com → 设置 → 安全与登录 → 活动会话。' }));
-    } catch (e) { setKids(box, h('div', { class: 'neg small', text: e.message })); }
+    try { drawDevices(a, box, btn, (await api('GET', 'accounts/' + a.id + '/sessions' + (fresh ? '?fresh=1' : ''))).sessions || {}); }
+    catch (e) { setKids(box, h('div', { class: 'neg small', text: e.message })); }
     btn.disabled = false; btn.textContent = '重新查询';
+  }
+  function drawDevices(a, box, btn, s) {
+    const list = s.devices || [];
+    const placeOf = d => [d.city, d.region, d.country].filter(Boolean).join(', ');
+    const freq = {}; list.forEach(d => { const p = placeOf(d); if (p) freq[p] = (freq[p] || 0) + 1; });
+    const usual = Object.keys(freq).sort((x, y) => freq[y] - freq[x])[0] || '';
+    const odd = list.filter(d => placeOf(d) && placeOf(d) !== usual).length;
+    S.dev = S.dev || {}; S.dev[String(a.id)] = { n: list.length, odd, usual };   // 列表上的数字跟着更新
+    setKids(box,
+      h('div', { class: 'small ' + (odd ? 'neg' : 'muted'), text: list.length + ' 个登录会话' + (usual ? '，大多在 ' + usual : '') + (odd ? '；有 ' + odd + ' 个在别的地方，留意一下是不是你自己' : '') }),
+      list.map(d => {
+        const p = placeOf(d), strange = p && p !== usual;
+        const out = d.is_current_device
+          ? h('span', { class: 'gpt-badge muted', title: '这是 sub2api 自己用来调用这个账号的登录；退出它，这个账号在 sub2api 里就用不了了', text: 'sub2api 在用' })
+          : h('button', { class: 'btn small danger', type: 'button', text: '退出', onclick: async e => {
+            const where = [d.display_name, (d.clients || []).join('、'), p].filter(Boolean).join(' · ');
+            if (!await confirmBox('退出这台设备？', '让「' + (a.name || a.email) + '」在这台设备上退出登录：\n' + where + '\n\n对方要重新输入密码和验证码才能再登录。', '退出', true)) return;
+            e.target.disabled = true; e.target.textContent = '退出中…';
+            try { drawDevices(a, box, btn, (await api('POST', 'accounts/' + a.id + '/sessions/revoke', { session_id: d.session_id })).sessions || {}); toast('已退出这台设备'); render(); }
+            catch (err) { toast(err.message); e.target.disabled = false; e.target.textContent = '退出'; }
+          } });
+        return h('div', { class: 'gpt-dev' + (strange ? ' odd' : '') },
+          h('div', { class: 'gpt-dev-main' },
+            h('div', null, h('b', { text: d.display_name || '未知设备' }), (d.clients || []).map(c => h('span', { class: 'gpt-badge ' + (/codex/i.test(c) ? 'muted' : 'good'), text: c }))),
+            h('div', { class: 'small faint', text: [d.description, p].filter(Boolean).join(' · ') })),
+          h('div', { class: 'small faint r', text: '最近 ' + ago(d.last_signed_in_at) + (d.created_at ? '\n首次 ' + new Date(d.created_at * 1000).toLocaleDateString() : '') }),
+          out);
+      }),
+      list.length ? null : h('div', { class: 'faint', text: '没有登录着的设备' }),
+      h('div', { class: 'faint small', text: '查询结果会缓存 10 分钟，点「重新查询」拿最新的。退出后对方要重新登录。' }));
   }
 
   // ---------- 授权登录 ----------

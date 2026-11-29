@@ -94,6 +94,45 @@ def clear_cache():
         _cache.clear()
 
 
+# 登录设备（ChatGPT 活动会话）：每个账号查一次要请求 OpenAI，列表上显示数量时用缓存，10 分钟内不重复查
+SESSIONS_SECONDS = 600
+_sessions = {}
+_sessions_lock = threading.Lock()
+
+
+def sessions_cached(aid, fetch, fresh=False):
+    if not fresh:
+        with _sessions_lock:
+            hit = _sessions.get(aid)
+        if hit and time.monotonic() - hit[0] < SESSIONS_SECONDS:
+            return hit[1]
+    v = fetch()
+    with _sessions_lock:
+        _sessions[aid] = (time.monotonic(), v)
+    return v
+
+
+def sessions_put(aid, v):
+    with _sessions_lock:
+        _sessions[aid] = (time.monotonic(), v)
+
+
+def session_place(d):
+    return ", ".join(x for x in (d.get("city"), d.get("region"), d.get("country")) if x)
+
+
+def sessions_brief(data):
+    """数量 + 不在常用地点的有几个（最常见的登录地点当作常用地点）"""
+    devices = (data or {}).get("devices") or []
+    places = [session_place(d) for d in devices]
+    freq = {}
+    for p in places:
+        if p:
+            freq[p] = freq.get(p, 0) + 1
+    usual = max(freq, key=freq.get) if freq else ""
+    return {"n": len(devices), "odd": sum(1 for p in places if p and p != usual), "usual": usual}
+
+
 class Sub2apiError(Exception):
     def __init__(self, message, status=502):
         super().__init__(message)
@@ -314,8 +353,45 @@ def install(core):
     @gpt_limit
     @login_required
     def gpt_sessions(aid):
-        """这个 ChatGPT 账号现在登录着的设备（设置 → 安全与登录 → 活动会话）。只读，不提供登出。"""
-        return jsonify(ok=True, sessions=call("GET", f"/api/v1/admin/openai/accounts/{aid}/sessions", timeout=60))
+        """这个 ChatGPT 账号现在登录着的设备（设置 → 安全与登录 → 活动会话）。?fresh=1 不用缓存。"""
+        data = sessions_cached(aid, lambda: call("GET", f"/api/v1/admin/openai/accounts/{aid}/sessions", timeout=60),
+                               fresh=request.args.get("fresh") == "1")
+        return jsonify(ok=True, sessions=data)
+
+    @app.route(PREFIX + "accounts/<int:aid>/sessions/revoke", methods=["POST"])
+    @gpt_limit
+    @login_required
+    def gpt_session_revoke(aid):
+        """退出这个账号在某台设备上的登录（和 ChatGPT 活动会话里的 Log out 一样）。sub2api 自己用的会话它会拒绝。"""
+        sid = str(body().get("session_id") or "").strip()
+        if not sid:
+            return jsonify(ok=False, error="缺少要退出的会话"), 400
+        data = call("POST", f"/api/v1/admin/openai/accounts/{aid}/sessions/revoke", body={"session_id": sid}, timeout=90)
+        sessions_put(aid, data)
+        return jsonify(ok=True, sessions=data)
+
+    @app.route(PREFIX + "sessions/summary")
+    @gpt_limit
+    @login_required
+    def gpt_sessions_summary():
+        """账号列表上显示的登录设备数：每个账号的数量和异地个数（用缓存，没缓存的几个并发去查）"""
+        from concurrent.futures import ThreadPoolExecutor
+        url, key = get_config()
+        if not (url and key):
+            return jsonify(ok=True, counts={})
+        data = call("GET", "/api/v1/admin/accounts", query={"platform": "openai", "page": 1, "page_size": 1000})
+        ids = [a["id"] for a in (data or {}).get("items") or [] if a.get("id") is not None and a.get("type") == "oauth"]
+        fresh = request.args.get("fresh") == "1"
+
+        def one(aid):
+            try:
+                v = sessions_cached(aid, lambda: call("GET", f"/api/v1/admin/openai/accounts/{aid}/sessions", url=url, key=key, timeout=40), fresh=fresh)
+                return aid, sessions_brief(v)
+            except Exception as e:      # 某个账号查不了（令牌失效等）不影响其他账号
+                return aid, {"error": str(e)[:120]}
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            counts = dict(pool.map(one, ids))
+        return jsonify(ok=True, counts={str(k): v for k, v in counts.items()})
 
     @app.route(PREFIX + "accounts/<int:aid>/results")
     @gpt_limit
