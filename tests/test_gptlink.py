@@ -40,6 +40,8 @@ class FakeSub2api:
             self.plans.append(dict(body, id=1)); return self.plans[-1]
         if path.startswith("/api/v1/admin/iqtest/plans/") and method == "PUT":
             self.plans[0] = dict(body, id=1); return self.plans[0]
+        if path.endswith("/sessions"):
+            return {"devices": [{"display_name": "Mac", "clients": ["Codex"], "city": "Honolulu", "last_signed_in_at": 1795536860}], "fetched_at": 1}
         if path.endswith("/runs/adhoc"):
             return {"run_id": 99}
         if path.endswith("/generate-auth-url"):
@@ -149,3 +151,12 @@ def test_connection_is_reused_and_recovers():
         assert len(conns) == 2
     finally:
         srv.shutdown()
+
+
+def test_sessions_read_only(ctx, monkeypatch):
+    # 登录设备：转给 sub2api 的只读接口，不提供任何登出
+    fake = setup(ctx, monkeypatch)
+    d = call(ctx.admin(), "get", f"{API}/accounts/7/sessions").get_json()
+    assert d["ok"] and d["sessions"]["devices"][0]["clients"] == ["Codex"]
+    assert fake.calls[-1][:2] == ("GET", "/api/v1/admin/openai/accounts/7/sessions")
+    assert call(ctx.admin(), "post", f"{API}/accounts/7/sessions").status_code == 405

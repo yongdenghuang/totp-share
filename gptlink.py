@@ -310,6 +310,13 @@ def install(core):
         clear_cache()        # 刷新了额度，账号列表里的额度也要重新取
         return jsonify(ok=True, quota=call("POST", f"/api/v1/admin/openai/accounts/{aid}/quota/refresh", body={}, timeout=60))
 
+    @app.route(PREFIX + "accounts/<int:aid>/sessions")
+    @gpt_limit
+    @login_required
+    def gpt_sessions(aid):
+        """这个 ChatGPT 账号现在登录着的设备（设置 → 安全与登录 → 活动会话）。只读，不提供登出。"""
+        return jsonify(ok=True, sessions=call("GET", f"/api/v1/admin/openai/accounts/{aid}/sessions", timeout=60))
+
     @app.route(PREFIX + "accounts/<int:aid>/results")
     @gpt_limit
     @login_required

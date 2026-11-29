@@ -305,6 +305,7 @@ struct GPTDetail: View {
     @Environment(\.dismiss) private var dismiss
     @State private var results: [JSON] = []
     @State private var quota: JSON?
+    @State private var devices: [JSON]?
     @State private var busy = ""
     @State private var confirmDelete = false
 
@@ -343,6 +344,32 @@ struct GPTDetail: View {
                 Toggle("参与调度", isOn: Binding(get: { a.bool("schedulable") }, set: { on in act("sched") { _ = try await api.post("/api/app/gpt/accounts/\(id)/schedulable", ["schedulable": on]); await store.load() } }))
                 Button("删除这个账号", role: .destructive) { confirmDelete = true }
             }
+            Section {
+                if let list = devices {
+                    let place = { (d: JSON) in [d.str("city"), d.str("region"), d.str("country")].filter { !$0.isEmpty }.joined(separator: ", ") }
+                    let usual = Dictionary(grouping: list.map(place).filter { !$0.isEmpty }, by: { $0 }).max { $0.value.count < $1.value.count }?.key ?? ""
+                    let odd = list.filter { !place($0).isEmpty && place($0) != usual }.count
+                    Text("\(list.count) 个登录会话" + (usual.isEmpty ? "" : "，大多在 \(usual)") + (odd > 0 ? "；有 \(odd) 个在别的地方，留意一下是不是你自己" : ""))
+                        .font(.caption).foregroundStyle(odd > 0 ? Color.bad : .secondary)
+                    ForEach(Array(list.enumerated()), id: \.offset) { _, d in
+                        let strange = !place(d).isEmpty && place(d) != usual
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 6) {
+                                Text(d.str("display_name").isEmpty ? "未知设备" : d.str("display_name")).fontWeight(.semibold)
+                                ForEach((d["clients"] as? [String]) ?? [], id: \.self) { c in Tag(text: c, color: c.lowercased().contains("codex") ? .gray : .good) }
+                                Spacer()
+                                Text(signedAgo(d.int("last_signed_in_at"))).font(.caption).foregroundStyle(.secondary)
+                            }
+                            Text([d.str("description"), place(d)].filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(strange ? Color.bad : .secondary)
+                        }
+                        .listRowBackground(strange ? Color.bad.opacity(0.08) : nil)
+                    }
+                    if list.isEmpty { Text("没有登录着的设备").foregroundStyle(.secondary) }
+                }
+                Button { act("devices") { devices = try await api.get("/api/app/gpt/accounts/\(id)/sessions").dict("sessions").list("devices") } } label: {
+                    HStack { Label(devices == nil ? "查看登录设备" : "重新查询", systemImage: "laptopcomputer.and.iphone"); Spacer(); if busy == "devices" { ProgressView() } }
+                }
+            } header: { Text("登录设备") } footer: { Text("这个 ChatGPT 账号现在在哪些设备上登录着，防止别人登录。只读，不会退出任何设备；要退出去 chatgpt.com → 设置 → 安全与登录 → 活动会话。") }
             Section {
                 ForEach(results, id: \.idKey) { r in
                     VStack(alignment: .leading, spacing: 4) {
@@ -485,4 +512,10 @@ struct GPTSetupView: View {
         .navigationTitle("连接 sub2api")
         .task { if let c = try? await api.get("/api/app/gpt/config") { url = c.str("url"); hasKey = c.bool("hasKey") } }
     }
+}
+
+func signedAgo(_ sec: Int) -> String {
+    guard sec > 0 else { return "" }
+    let d = max(0, Date().timeIntervalSince1970 - Double(sec))
+    return d < 3600 ? "\(max(1, Int(d / 60))) 分钟前" : d < 86400 ? "\(Int(d / 3600)) 小时前" : "\(Int(d / 86400)) 天前"
 }

@@ -254,6 +254,9 @@
           h('span', { class: 'small faint', text: (r.duration_ms ? (r.duration_ms / 1000).toFixed(1) + ' 秒 · ' : '') + time(r.created_at) }));
       }) : h('div', { class: 'faint', text: '还没有测试记录' }));
     }).catch(e => setKids(hist, h('div', { class: 'neg', text: e.message })));
+    // 登录设备：点了才去 ChatGPT 查（每次都会用这个账号的令牌请求一次）
+    const devBox = h('div', { class: 'gpt-devs' }, h('div', { class: 'faint small', text: '看看这个账号现在在哪些设备上登录着（ChatGPT 设置 → 安全与登录 → 活动会话），防止别人登录。只读，不会退出任何设备。' }));
+    const devBtn = h('button', { class: 'btn small', type: 'button', text: '查看登录设备', onclick: () => loadDevices(a, devBox, devBtn) });
     await dialog(a.name || a.email, [
       info,
       h('div', { class: 'gpt-sec' }, h('b', { text: '额度' }), refresh), quotaBox, quotaInfo,
@@ -265,8 +268,40 @@
           if (!await confirmBox('删除这个 GPT 账号？', '会从 sub2api 里删除「' + (a.name || a.email) + '」，不能恢复。', '删除', true)) return;
           try { await api('DELETE', 'accounts/' + a.id); toast('已删除'); document.querySelector('dialog.gpt-detail')?.close(); load(); } catch (e) { toast(e.message); }
         } })),
+      h('div', { class: 'gpt-sec' }, h('b', { text: '登录设备' }), devBtn), devBox,
       h('div', { class: 'gpt-sec' }, h('b', { text: '智商测试记录（糖果题，正确答案 21）' })), hist,
     ], [{ text: '关闭', cls: 'primary' }], 'gpt-detail');
+  }
+
+  function ago(sec) {
+    if (!sec) return '';
+    const d = Math.max(0, Date.now() / 1000 - sec);
+    return d < 3600 ? Math.max(1, Math.round(d / 60)) + ' 分钟前' : d < 86400 ? Math.round(d / 3600) + ' 小时前' : Math.round(d / 86400) + ' 天前';
+  }
+  async function loadDevices(a, box, btn) {
+    btn.disabled = true; btn.textContent = '查询中…';
+    try {
+      const s = (await api('GET', 'accounts/' + a.id + '/sessions')).sessions || {}, list = s.devices || [];
+      // 最常见的登录地点当作「平常的地方」，其他地点标出来
+      const placeOf = d => [d.city, d.region, d.country].filter(Boolean).join(', ');
+      const freq = {}; list.forEach(d => { const p = placeOf(d); if (p) freq[p] = (freq[p] || 0) + 1; });
+      const usual = Object.keys(freq).sort((x, y) => freq[y] - freq[x])[0] || '';
+      const odd = list.filter(d => placeOf(d) && placeOf(d) !== usual).length;
+      setKids(box,
+        h('div', { class: 'small ' + (odd ? 'neg' : 'muted'), text: list.length + ' 个登录会话' + (usual ? '，大多在 ' + usual : '') + (odd ? '；有 ' + odd + ' 个在别的地方，留意一下是不是你自己' : '') }),
+        list.map(d => {
+          const p = placeOf(d), strange = p && p !== usual;
+          return h('div', { class: 'gpt-dev' + (strange ? ' odd' : '') },
+            h('div', { class: 'gpt-dev-main' },
+              h('div', null, h('b', { text: d.display_name || '未知设备' }), (d.clients || []).map(c => h('span', { class: 'gpt-badge ' + (/codex/i.test(c) ? 'muted' : 'good'), text: c })),
+                d.is_current_device ? h('span', { class: 'gpt-badge muted', text: '查询用的会话' }) : null),
+              h('div', { class: 'small faint', text: [d.description, p].filter(Boolean).join(' · ') })),
+            h('div', { class: 'small faint r', text: '最近 ' + ago(d.last_signed_in_at) + (d.created_at ? '\n首次 ' + new Date(d.created_at * 1000).toLocaleDateString() : '') }));
+        }),
+        list.length ? null : h('div', { class: 'faint', text: '没有登录着的设备' }),
+        h('div', { class: 'faint small', text: '要退出某个设备，去 chatgpt.com → 设置 → 安全与登录 → 活动会话。' }));
+    } catch (e) { setKids(box, h('div', { class: 'neg small', text: e.message })); }
+    btn.disabled = false; btn.textContent = '重新查询';
   }
 
   // ---------- 授权登录 ----------

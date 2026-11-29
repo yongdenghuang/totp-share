@@ -77,3 +77,11 @@ dialog.dlg.gpt-detail, dialog.dlg.gpt-auth { width: min(640px, calc(100vw - 24px
   .gpt-actions { grid-column: 1 / -1; }
   .gpt-quota { grid-template-columns: 1fr; }
 }
+
+/* 登录设备 */
+.gpt-devs { display: grid; gap: 6px; }
+.gpt-dev { display: flex; gap: 12px; align-items: center; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; }
+.gpt-dev.odd { border-color: var(--bad); background: color-mix(in srgb, var(--bad) 7%, transparent); }
+.gpt-dev-main { flex: 1; min-width: 0; }
+.gpt-dev-main .gpt-badge { margin-left: 6px; }
+.gpt-dev .r { text-align: right; white-space: pre-line; flex: none; }
