@@ -111,15 +111,21 @@
     const c = S.dev[String(a.id)];
     if (!c) return null;
     if (c.error) return h('button', { class: 'gpt-devchip muted', type: 'button', title: c.error, text: '设备 ?', onclick: () => detail(a) });
-    return h('button', { class: 'gpt-devchip' + (c.odd ? ' odd' : ''), type: 'button', title: c.odd ? '有 ' + c.odd + ' 个登录不在常用地点（' + c.usual + '），点开看看' : '点开看登录设备',
-      onclick: () => detail(a) }, '💻 ' + c.n + ' 台设备' + (c.odd ? ' · ' + c.odd + ' 个异地' : ''));
+    if (c.guard === 'on' || c.guard === 'settle') {
+      return h('button', { class: 'gpt-devchip' + (c.unauth ? ' odd' : ' guard'), type: 'button',
+        title: c.unauth ? c.unauth + ' 个没授权的登录，' + (c.guard === 'on' ? '下次检查会自动踢掉' : '改完授权 3 分钟后开始踢') : '只有授权的设备登录着',
+        onclick: () => detail(a) }, '🛡 ' + c.n + ' 台设备' + (c.unauth ? ' · ' + c.unauth + ' 个未授权' : ''));
+    }
+    return h('button', { class: 'gpt-devchip' + (c.odd ? ' odd' : ''), type: 'button', title: (c.odd ? '有 ' + c.odd + ' 个登录不在常用地点（' + c.usual + '）。' : '') + '还没标记授权设备，登录守护没开始',
+      onclick: () => detail(a) }, '💻 ' + c.n + ' 台设备' + (c.odd ? ' · ' + c.odd + ' 个异地' : '') + ' · 未设授权');
   }
 
   // ---------- 页面 ----------
   function render() {
     const top = h('div', { class: 'top' }, h('h1', { text: 'GPT 账号' }),
       S.configured ? h('span', { class: 'sub', text: '来自 ' + S.url.replace(/^https?:\/\//, '') }) : null, h('span', { class: 'spacer' }),
-      S.configured ? [h('button', { class: 'btn', type: 'button', text: '连接设置', onclick: setupDialog }),
+      S.configured ? [h('button', { class: 'btn', type: 'button', text: '🛡 登录守护', onclick: guardDialog }),
+        h('button', { class: 'btn', type: 'button', text: '连接设置', onclick: setupDialog }),
         h('button', { class: 'btn primary', type: 'button', text: '＋ 授权登录', onclick: authDialog })] : null);
     const view = h('div', { class: 'view' });
     setKids(root, top, view);
@@ -299,39 +305,97 @@
   }
   async function loadDevices(a, box, btn, fresh) {
     btn.disabled = true; btn.textContent = '查询中…';
-    try { drawDevices(a, box, btn, (await api('GET', 'accounts/' + a.id + '/sessions' + (fresh ? '?fresh=1' : ''))).sessions || {}); }
+    try { const r = await api('GET', 'accounts/' + a.id + '/guard' + (fresh ? '?fresh=1' : '')); drawDevices(a, box, btn, r.sessions || {}, r.guard); }
     catch (e) { setKids(box, h('div', { class: 'neg small', text: e.message })); }
     btn.disabled = false; btn.textContent = '重新查询';
   }
-  function drawDevices(a, box, btn, s) {
+  function drawDevices(a, box, btn, s, g) {
+    g = g || { state: 'idle', devices: {} };
     const list = s.devices || [];
     const placeOf = d => [d.city, d.region, d.country].filter(Boolean).join(', ');
     const freq = {}; list.forEach(d => { const p = placeOf(d); if (p) freq[p] = (freq[p] || 0) + 1; });
     const usual = Object.keys(freq).sort((x, y) => freq[y] - freq[x])[0] || '';
     const odd = list.filter(d => placeOf(d) && placeOf(d) !== usual).length;
-    S.dev = S.dev || {}; S.dev[String(a.id)] = { n: list.length, odd, usual };   // 列表上的数字跟着更新
-    setKids(box,
-      h('div', { class: 'small ' + (odd ? 'neg' : 'muted'), text: list.length + ' 个登录会话' + (usual ? '，大多在 ' + usual : '') + (odd ? '；有 ' + odd + ' 个在别的地方，留意一下是不是你自己' : '') }),
+    S.dev = S.dev || {}; S.dev[String(a.id)] = { n: list.length, odd, usual, guard: g.state, unauth: g.unauth || 0 };   // 列表上的数字跟着更新
+    const redraw = r => { drawDevices(a, box, btn, r.sessions || {}, r.guard); render(); };
+    const guarding = g.state === 'on' || g.state === 'settle';
+    const openLeft = g.openUntil ? Math.max(1, Math.round((g.openUntil - Date.now() / 1000) / 60)) : 0;
+    const openBtn = openLeft
+      ? h('button', { class: 'btn small', type: 'button', text: '结束放行（还剩 ' + openLeft + ' 分钟）', onclick: async () => {
+        try { redraw(await api('POST', 'accounts/' + a.id + '/guard/open', { minutes: 0 })); } catch (e) { toast(e.message); } } })
+      : h('button', { class: 'btn small', type: 'button', text: '允许新设备登录 10 分钟', title: '这 10 分钟里新登录的设备自动算授权（自己的设备退出后重新登录、换了新设备时用）', onclick: async () => {
+        try { redraw(await api('POST', 'accounts/' + a.id + '/guard/open', { minutes: 10 })); toast('10 分钟内新登录的设备会自动授权'); } catch (e) { toast(e.message); } } });
+    const head = h('div', { class: 'gpt-guard ' + g.state },
+      h('div', { class: 'small' }, h('b', { text: g.state === 'on' ? '🛡 守护中' : g.state === 'settle' ? '🛡 马上开始守护' : g.state === 'off' ? '登录守护已关闭' : '登录守护：还没授权设备' }),
+        ' ' + (g.state === 'idle' ? '把你自己的设备点「授权」，其他没授权的会被自动踢掉（每 5 分钟检查一次）。' :
+          g.state === 'settle' ? '刚改过授权，3 分钟后开始踢没授权的设备，趁现在把要留的都授权好。' :
+          g.state === 'on' ? '没授权的设备每 5 分钟检查一次，自动踢掉。' : '在页面右上角「登录守护」里打开。')),
+      openBtn);
+    setKids(box, head,
+      h('div', { class: 'small ' + (odd ? 'neg' : 'muted'), text: list.length + ' 个登录会话' + (usual ? '，大多在 ' + usual : '') + (odd ? '；有 ' + odd + ' 个在别的地方' : '') }),
       list.map(d => {
-        const p = placeOf(d), strange = p && p !== usual;
-        const out = d.is_current_device
-          ? h('span', { class: 'gpt-badge muted', title: '这是 sub2api 自己用来调用这个账号的登录；退出它，这个账号在 sub2api 里就用不了了', text: 'sub2api 在用' })
-          : h('button', { class: 'btn small danger', type: 'button', text: '退出', onclick: async e => {
-            const where = [d.display_name, (d.clients || []).join('、'), p].filter(Boolean).join(' · ');
+        const p = placeOf(d), mark = (g.devices || {})[d.session_id] || 'no';
+        const bad = guarding ? mark === 'no' : (p && p !== usual);
+        const where = [d.display_name, (d.clients || []).join('、'), p].filter(Boolean).join(' · ');
+        let ctl;
+        if (d.is_current_device) {
+          ctl = h('span', { class: 'gpt-badge muted', title: '这是 sub2api 自己用来调用这个账号的登录；永远放行，不能退出', text: 'sub2api 在用' });
+        } else {
+          const allowed = mark === 'allow';
+          const tog = h('button', { class: 'btn small' + (allowed ? ' on' : ''), type: 'button', text: allowed ? '✓ 已授权' : mark === 'open' ? '放行中' : '授权',
+            title: allowed ? '点一下取消授权' : '授权后不会被自动踢', onclick: async e => {
+              e.target.disabled = true;
+              try { redraw(await api('POST', 'accounts/' + a.id + '/guard/allow', { session_id: d.session_id, allow: !allowed })); toast(allowed ? '已取消授权' : '已授权这台设备'); }
+              catch (err) { toast(err.message); e.target.disabled = false; }
+            } });
+          const out = h('button', { class: 'btn small danger', type: 'button', text: '退出', onclick: async e => {
             if (!await confirmBox('退出这台设备？', '让「' + (a.name || a.email) + '」在这台设备上退出登录：\n' + where + '\n\n对方要重新输入密码和验证码才能再登录。', '退出', true)) return;
             e.target.disabled = true; e.target.textContent = '退出中…';
-            try { drawDevices(a, box, btn, (await api('POST', 'accounts/' + a.id + '/sessions/revoke', { session_id: d.session_id })).sessions || {}); toast('已退出这台设备'); render(); }
+            try { redraw(await api('POST', 'accounts/' + a.id + '/sessions/revoke', { session_id: d.session_id })); toast('已退出这台设备'); }
             catch (err) { toast(err.message); e.target.disabled = false; e.target.textContent = '退出'; }
           } });
-        return h('div', { class: 'gpt-dev' + (strange ? ' odd' : '') },
+          ctl = h('div', { class: 'gpt-dev-ctl' }, tog, out);
+        }
+        return h('div', { class: 'gpt-dev' + (bad ? ' odd' : '') + (mark === 'allow' ? ' ok' : '') },
           h('div', { class: 'gpt-dev-main' },
-            h('div', null, h('b', { text: d.display_name || '未知设备' }), (d.clients || []).map(c => h('span', { class: 'gpt-badge ' + (/codex/i.test(c) ? 'muted' : 'good'), text: c }))),
-            h('div', { class: 'small faint', text: [d.description, p].filter(Boolean).join(' · ') })),
+            h('div', null, h('b', { text: d.display_name || '未知设备' }), (d.clients || []).map(c => h('span', { class: 'gpt-badge ' + (/codex/i.test(c) ? 'muted' : 'good'), text: c })),
+              guarding && mark === 'no' ? h('span', { class: 'gpt-badge bad', text: '未授权 · 会被踢' }) : null),
+            h('div', { class: 'small faint', text: [d.description, p, d.session_id_tail ? '…' + d.session_id_tail : ''].filter(Boolean).join(' · ') })),
           h('div', { class: 'small faint r', text: '最近 ' + ago(d.last_signed_in_at) + (d.created_at ? '\n首次 ' + new Date(d.created_at * 1000).toLocaleDateString() : '') }),
-          out);
+          ctl);
       }),
       list.length ? null : h('div', { class: 'faint', text: '没有登录着的设备' }),
-      h('div', { class: 'faint small', text: '查询结果会缓存 10 分钟，点「重新查询」拿最新的。退出后对方要重新登录。' }));
+      h('div', { class: 'faint small', text: '查询结果会缓存 10 分钟，点「重新查询」拿最新的。授权认的是这一次登录：设备退出后再登录会变成新的一条，先点「允许新设备登录 10 分钟」再登录就行。' }));
+  }
+
+  // ---------- 登录守护 ----------
+  async function guardDialog() {
+    const box = h('div', null, h('div', { class: 'faint', text: '加载中…' }));
+    const draw = g => {
+      const sw = h('input', { type: 'checkbox', checked: g.enabled, onchange: async () => {
+        try { draw((await api('POST', 'guard', { enabled: sw.checked })).guard); toast(sw.checked ? '登录守护已打开' : '登录守护已关闭'); render(); } catch (e) { toast(e.message); sw.checked = !sw.checked; }
+      } });
+      const run = h('button', { class: 'btn small', type: 'button', text: '立即检查一次', onclick: async () => {
+        run.disabled = true; run.textContent = '检查中…';
+        try { const r = await api('POST', 'guard/run'); draw(r.guard); toast(r.result && r.result.busy ? '正在检查，稍等' : '检查完了，踢掉 ' + ((r.result || {}).kicked || 0) + ' 个'); loadDeviceCounts('?fresh=1'); }
+        catch (e) { toast(e.message); run.disabled = false; run.textContent = '立即检查一次'; }
+      } });
+      const act = { kick: ['已踢掉', 'bad'], allow: ['自动授权', 'good'], fail: ['踢失败', 'muted'] };
+      setKids(box,
+        h('label', { class: 'check' }, sw, '打开登录守护（所有 GPT 账号）'),
+        h('div', { class: 'small muted', text: '每 5 分钟检查一次每个账号的登录设备，没授权的自动退出。账号还没授权任何设备时不会踢；sub2api 自己的登录永远放行。在账号详情的「登录设备」里点「授权」。' }),
+        h('div', { class: 'gpt-ops' }, run, h('span', { class: 'small faint', text: g.last ? '上次检查 ' + ago(g.last) : '还没检查过' })),
+        g.error ? h('div', { class: 'neg small', text: g.error }) : null,
+        h('div', { class: 'gpt-sec' }, h('b', { text: '记录' })),
+        g.log.length ? h('div', { class: 'gpt-devs' }, g.log.map(e => h('div', { class: 'gpt-hrow' },
+          h('span', { class: 'gpt-badge ' + (act[e.act] || act.fail)[1], text: (act[e.act] || act.fail)[0] }),
+          h('b', { class: 'small', text: e.name }),
+          h('span', { class: 'small faint', text: e.who + (e.error ? ' · ' + e.error : '') }),
+          h('span', { class: 'spacer' }),
+          h('span', { class: 'small faint', text: ago(e.t) })))) : h('div', { class: 'faint small', text: '还没有踢过设备' }));
+    };
+    api('GET', 'guard').then(r => draw(r.guard)).catch(e => setKids(box, h('div', { class: 'neg', text: e.message })));
+    await dialog('登录守护', [box], [{ text: '关闭', cls: 'primary' }], 'gpt-detail');
   }
 
   // ---------- 授权登录 ----------

@@ -368,7 +368,8 @@ def install(core):
             return jsonify(ok=False, error="缺少要退出的会话"), 400
         data = call("POST", f"/api/v1/admin/openai/accounts/{aid}/sessions/revoke", body={"session_id": sid}, timeout=90)
         sessions_put(aid, data)
-        return jsonify(ok=True, sessions=data)
+        import gptguard
+        return jsonify(ok=True, sessions=data, guard=gptguard.view(gptguard.load(), aid, data))
 
     @app.route(PREFIX + "sessions/summary")
     @gpt_limit
@@ -382,11 +383,14 @@ def install(core):
         data = call("GET", "/api/v1/admin/accounts", query={"platform": "openai", "page": 1, "page_size": 1000})
         ids = [a["id"] for a in (data or {}).get("items") or [] if a.get("id") is not None and a.get("type") == "oauth"]
         fresh = request.args.get("fresh") == "1"
+        import gptguard
+        guard = gptguard.load()
 
         def one(aid):
             try:
                 v = sessions_cached(aid, lambda: call("GET", f"/api/v1/admin/openai/accounts/{aid}/sessions", url=url, key=key, timeout=40), fresh=fresh)
-                return aid, sessions_brief(v)
+                gv = gptguard.view(guard, aid, v)
+                return aid, {**sessions_brief(v), "guard": gv["state"], "unauth": gv["unauth"]}
             except Exception as e:      # 某个账号查不了（令牌失效等）不影响其他账号
                 return aid, {"error": str(e)[:120]}
         with ThreadPoolExecutor(max_workers=4) as pool:

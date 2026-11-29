@@ -116,6 +116,7 @@ struct GPTView: View {
         .toolbar {
             ToolbarItem(placement: .primaryAction) { Button { adding = true } label: { Image(systemName: "plus") } }
             ToolbarItem(placement: .navigationBarLeading) { Button { showConfig = true } label: { Image(systemName: "gearshape") } }
+            ToolbarItem(placement: .navigationBarLeading) { NavigationLink { GPTGuardView() } label: { Image(systemName: "shield.lefthalf.filled") } }
         }
     }
 
@@ -228,7 +229,8 @@ struct GPTRow: View {
                 RecentDots(recent: iq["recent"] as? [Bool] ?? [])
                 if let d = store.devices[String(a.int("id"))] {
                     if !d.str("error").isEmpty { Tag(text: "设备 ?", color: .gray) }
-                    else { Tag(text: "\(d.int("n")) 台设备" + (d.int("odd") > 0 ? " · \(d.int("odd")) 个异地" : ""), color: d.int("odd") > 0 ? .bad : .gray) }
+                    else if ["on", "settle"].contains(d.str("guard")) { Tag(text: "🛡 \(d.int("n")) 台设备" + (d.int("unauth") > 0 ? " · \(d.int("unauth")) 个未授权" : ""), color: d.int("unauth") > 0 ? .bad : .good) }
+                    else { Tag(text: "\(d.int("n")) 台设备" + (d.int("odd") > 0 ? " · \(d.int("odd")) 个异地" : "") + " · 未设授权", color: d.int("odd") > 0 ? .bad : .gray) }
                 }
                 ResetTag(r: a.dict("resets"))
                 Spacer()
@@ -315,6 +317,7 @@ struct GPTDetail: View {
     @State private var quota: JSON?
     @State private var devices: [JSON]?
     @State private var devError: String?
+    @State private var guardInfo: JSON = [:]
     @State private var revoking: JSON?
     @State private var busy = ""
     @State private var confirmDelete = false
@@ -357,12 +360,24 @@ struct GPTDetail: View {
             Section {
                 if let list = devices {
                     let place = { (d: JSON) in [d.str("city"), d.str("region"), d.str("country")].filter { !$0.isEmpty }.joined(separator: ", ") }
-                    let usual = Dictionary(grouping: list.map(place).filter { !$0.isEmpty }, by: { $0 }).max { $0.value.count < $1.value.count }?.key ?? ""
-                    let odd = list.filter { !place($0).isEmpty && place($0) != usual }.count
-                    Text("\(list.count) 个登录会话" + (usual.isEmpty ? "" : "，大多在 \(usual)") + (odd > 0 ? "；有 \(odd) 个在别的地方，留意一下是不是你自己" : ""))
-                        .font(.caption).foregroundStyle(odd > 0 ? Color.bad : .secondary)
+                    let marks = guardInfo.dict("devices")
+                    let state = guardInfo.str("state")
+                    let guarding = state == "on" || state == "settle"
+                    let openLeft = max(0, (guardInfo.int("openUntil") - Int(Date().timeIntervalSince1970) + 59) / 60)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label(state == "on" ? "守护中：没授权的设备每 5 分钟检查一次，自动踢掉" :
+                              state == "settle" ? "刚改过授权，3 分钟后开始踢没授权的设备" :
+                              state == "off" ? "登录守护已关闭（右上角盾牌里打开）" :
+                              "还没授权设备：把你自己的设备点「授权」，其他的会被自动踢掉",
+                              systemImage: guarding ? "shield.lefthalf.filled" : "shield")
+                            .font(.caption).foregroundStyle(state == "on" ? Color.good : .secondary)
+                        Button(openLeft > 0 ? "结束放行（还剩 \(openLeft) 分钟）" : "允许新设备登录 10 分钟") {
+                            act("open") { apply(try await api.post("/api/app/gpt/accounts/\(id)/guard/open", ["minutes": openLeft > 0 ? 0 : 10])); if openLeft == 0 { toast.show("10 分钟内新登录的设备会自动授权") } }
+                        }.buttonStyle(.bordered).controlSize(.small)
+                    }
                     ForEach(Array(list.enumerated()), id: \.offset) { _, d in
-                        let strange = !place(d).isEmpty && place(d) != usual
+                        let mark = (marks[d.str("session_id")] as? String) ?? "no"
+                        let bad = guarding ? (mark == "no" && !d.bool("is_current_device")) : false
                         VStack(alignment: .leading, spacing: 3) {
                             HStack(spacing: 6) {
                                 Text(d.str("display_name").isEmpty ? "未知设备" : d.str("display_name")).fontWeight(.semibold)
@@ -370,12 +385,24 @@ struct GPTDetail: View {
                                 Spacer()
                                 Text(signedAgo(d.int("last_signed_in_at"))).font(.caption).foregroundStyle(.secondary)
                             }
-                            Text([d.str("description"), place(d)].filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(strange ? Color.bad : .secondary)
+                            Text([d.str("description"), place(d)].filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(bad ? Color.bad : .secondary)
                             if d.bool("is_current_device") {
-                                Text("sub2api 在用：这是 sub2api 调用这个账号的登录，不能退出").font(.caption2).foregroundStyle(.tertiary)
+                                Text("sub2api 在用：这是 sub2api 调用这个账号的登录，永远放行，不能退出").font(.caption2).foregroundStyle(.tertiary)
+                            } else {
+                                HStack {
+                                    if bad { Text("未授权 · 会被踢").font(.caption2.weight(.semibold)).foregroundStyle(Color.bad) }
+                                    else if mark == "open" { Text("放行中").font(.caption2).foregroundStyle(.secondary) }
+                                    Spacer()
+                                    Button(mark == "allow" ? "✓ 已授权" : "授权") {
+                                        act("allow") {
+                                            apply(try await api.post("/api/app/gpt/accounts/\(id)/guard/allow", ["session_id": d.str("session_id"), "allow": mark != "allow"]))
+                                            toast.show(mark == "allow" ? "已取消授权" : "已授权这台设备")
+                                        }
+                                    }.buttonStyle(.bordered).controlSize(.small).tint(mark == "allow" ? Color.good : nil)
+                                }
                             }
                         }
-                        .listRowBackground(strange ? Color.bad.opacity(0.08) : nil)
+                        .listRowBackground(bad ? Color.bad.opacity(0.08) : mark == "allow" ? Color.good.opacity(0.07) : nil)
                         .swipeActions {
                             if !d.bool("is_current_device") { Button("退出", role: .destructive) { revoking = d } }
                         }
@@ -392,7 +419,7 @@ struct GPTDetail: View {
                 Button { act("devices") { try await loadDevices(fresh: true) } } label: {
                     HStack { Label("重新查询", systemImage: "arrow.clockwise"); Spacer(); if busy == "devices" { ProgressView() } }
                 }
-            } header: { Text("登录设备") } footer: { Text("左滑（Mac 上右键）可以退出某台设备，对方要重新登录。查询结果缓存 10 分钟。") }
+            } header: { Text("登录设备") } footer: { Text("左滑（Mac 上右键）可以退出某台设备。授权认的是这一次登录：设备退出后再登录会变成新的一条，先点「允许新设备登录 10 分钟」再登录就行。") }
             Section {
                 ForEach(results, id: \.idKey) { r in
                     VStack(alignment: .leading, spacing: 4) {
@@ -425,7 +452,7 @@ struct GPTDetail: View {
             Button("退出", role: .destructive) {
                 guard let d = revoking else { return }
                 act("devices") {
-                    devices = try await api.post("/api/app/gpt/accounts/\(id)/sessions/revoke", ["session_id": d.str("session_id")]).dict("sessions").list("devices")
+                    apply(try await api.post("/api/app/gpt/accounts/\(id)/sessions/revoke", ["session_id": d.str("session_id")]))
                     toast.show("已退出这台设备"); await store.load()
                 }
             }
@@ -441,9 +468,19 @@ struct GPTDetail: View {
 
     private func loadDevices(fresh: Bool) async throws {
         do {
-            devices = try await api.get("/api/app/gpt/accounts/\(id)/sessions" + (fresh ? "?fresh=1" : "")).dict("sessions").list("devices")
+            apply(try await api.get("/api/app/gpt/accounts/\(id)/guard" + (fresh ? "?fresh=1" : "")))
             devError = nil
         } catch { devError = error.localizedDescription; throw error }
+    }
+
+    private func apply(_ r: JSON) {
+        devices = r.dict("sessions").list("devices")
+        guardInfo = r.dict("guard")
+        let g = guardInfo
+        if var c = store.devices[String(id)] {    // 列表上的标签跟着变
+            c["n"] = devices?.count ?? 0; c["guard"] = g.str("state"); c["unauth"] = g.int("unauth")
+            store.devices[String(id)] = c
+        }
     }
 
     private func loadResults() async { results = (try? await api.get("/api/app/gpt/accounts/\(id)/results").list("results")) ?? results }
@@ -562,4 +599,62 @@ func signedAgo(_ sec: Int) -> String {
     guard sec > 0 else { return "" }
     let d = max(0, Date().timeIntervalSince1970 - Double(sec))
     return d < 3600 ? "\(max(1, Int(d / 60))) 分钟前" : d < 86400 ? "\(Int(d / 3600)) 小时前" : "\(Int(d / 86400)) 天前"
+}
+
+
+/// 登录守护：总开关、立即检查、踢设备的记录
+struct GPTGuardView: View {
+    @EnvironmentObject var api: API
+    @EnvironmentObject var store: GPTStore
+    @EnvironmentObject var toast: Toast
+    @State private var g: JSON = [:]
+    @State private var busy = false
+
+    var body: some View {
+        List {
+            Section {
+                Toggle("打开登录守护（所有 GPT 账号）", isOn: Binding(get: { g.bool("enabled") }, set: { on in
+                    Task { do { g = try await api.post("/api/app/gpt/guard", ["enabled": on]).dict("guard"); toast.show(on ? "登录守护已打开" : "登录守护已关闭"); await store.load() } catch { toast.show(error.localizedDescription) } }
+                }))
+                Button {
+                    busy = true
+                    Task {
+                        do {
+                            let r = try await api.post("/api/app/gpt/guard/run", [:])
+                            g = r.dict("guard"); toast.show(r.dict("result").bool("busy") ? "正在检查，稍等" : "检查完了，踢掉 \(r.dict("result").int("kicked")) 个")
+                            await store.load()
+                        } catch { toast.show(error.localizedDescription) }
+                        busy = false
+                    }
+                } label: { HStack { Label("立即检查一次", systemImage: "checkmark.shield"); Spacer(); if busy { ProgressView() } } }.disabled(busy)
+                if g.int("last") > 0 { LabeledContent("上次检查", value: signedAgo(g.int("last"))) }
+                if !g.str("error").isEmpty { Text(g.str("error")).font(.caption).foregroundStyle(Color.bad) }
+            } footer: { Text("每 5 分钟检查一次每个账号的登录设备，没授权的自动退出。账号还没授权任何设备时不会踢；sub2api 自己的登录永远放行。在账号详情的「登录设备」里点「授权」。") }
+            Section("记录") {
+                let log = g.list("log")
+                ForEach(Array(log.enumerated()), id: \.offset) { _, e in
+                    let act = e.str("act")
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack {
+                            Tag(text: act == "kick" ? "已踢掉" : act == "allow" ? "自动授权" : "踢失败", color: act == "kick" ? .bad : act == "allow" ? .good : .gray)
+                            Text(e.str("name")).fontWeight(.semibold)
+                            Spacer()
+                            Text(signedAgo(e.int("t"))).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Text(e.str("who") + (e.str("error").isEmpty ? "" : " · " + e.str("error"))).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                if log.isEmpty { Text("还没有踢过设备").foregroundStyle(.secondary) }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle("登录守护")
+        .navigationBarTitleDisplayMode(.inline)
+        .refreshable { await reload() }
+        .task { await reload() }
+    }
+
+    private func reload() async {
+        do { g = try await api.get("/api/app/gpt/guard").dict("guard") } catch { toast.show(error.localizedDescription) }
+    }
 }

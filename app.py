@@ -1151,6 +1151,8 @@ import appapi   # noqa: E402
 appapi.install(sys.modules[__name__])
 import gptlink  # noqa: E402
 gptlink.install(sys.modules[__name__])
+import gptguard  # noqa: E402
+gptguard.install(sys.modules[__name__])
 import komari   # noqa: E402
 komari.install(sys.modules[__name__])
 import adspower   # noqa: E402
