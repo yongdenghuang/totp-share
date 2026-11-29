@@ -21,12 +21,15 @@ def dev(sid, created=1000, current=False, city="Honolulu"):
 class Fake:
     def __init__(self):
         self.devices = {7: [dev("cur", current=True), dev("mine"), dev("other1"), dev("other2", city="Tokyo")],
-                        8: [dev("cur8", current=True), dev("x8")]}
+                        8: [dev("cur8", current=True), dev("x8")],
+                        10: [dev("cur10", current=True), dev("p1"), dev("p2", city="Tokyo")]}
         self.revoked = []
 
     def __call__(self, method, path, body=None, query=None, url=None, key=None, timeout=None):
         if path == "/api/v1/admin/accounts":
-            return {"items": [{"id": 7, "name": "plus-01", "type": "oauth"}, {"id": 8, "name": "plus-02", "type": "oauth"},
+            return {"items": [{"id": 7, "name": "pro-01", "type": "oauth", "credentials": {"plan_type": "pro"}},
+                              {"id": 8, "name": "pro-02", "type": "oauth", "credentials": {"plan_type": "pro"}},
+                              {"id": 10, "name": "plus-01", "type": "oauth", "credentials": {"plan_type": "plus"}},
                               {"id": 9, "name": "apikey", "type": "apikey"}]}
         aid = int(path.split("/accounts/")[1].split("/")[0])
         if path.endswith("/sessions/revoke"):
@@ -41,6 +44,7 @@ def setup(ctx, monkeypatch):
     monkeypatch.setattr(gptlink, "call", fake)
     monkeypatch.setattr(gptlink, "get_config", lambda: ("http://s", "k"))
     gptlink._sessions.clear()
+    gptguard._plans["at"] = 0
     return fake
 
 
@@ -70,10 +74,11 @@ def test_marked_account_kicks_others_after_settle(ctx, monkeypatch):
     assert sorted(fake.revoked) == [(7, "other1"), (7, "other2")]   # 账号 8 没标记，不动
     assert [d["session_id"] for d in fake.devices[7]] == ["cur", "mine"]
     g = call(a, "get", f"{API}/guard").get_json()["guard"]
-    assert g["enabled"] and [e["act"] for e in g["log"]] == ["kick", "kick"] and g["log"][0]["name"] == "plus-01"
+    assert g["enabled"] and [e["act"] for e in g["log"]] == ["kick", "kick"] and g["log"][0]["name"] == "pro-01"
     # 列表上的数量也带上未授权个数
     s = call(a, "get", f"{API}/sessions/summary").get_json()["counts"]
     assert s["7"]["guard"] == "on" and s["7"]["unauth"] == 0 and s["8"]["guard"] == "idle"
+    assert s["10"]["guard"] == "watch" and s["10"]["n"] == 3 and s["10"]["unauth"] == 0
 
 
 def test_open_window_authorizes_new_logins(ctx, monkeypatch):
@@ -109,3 +114,21 @@ def test_disabled_does_nothing(ctx, monkeypatch):
         gptguard.run_once()
     assert fake.revoked == []
     assert call(a, "get", f"{API}/accounts/7/guard").get_json()["guard"]["state"] == "off"
+
+
+def test_plus_accounts_are_only_watched(ctx, monkeypatch):
+    fake = setup(ctx, monkeypatch)
+    monkeypatch.setattr(gptguard, "SETTLE", 0)
+    a = ctx.admin()
+    r = call(a, "get", f"{API}/accounts/10/guard").get_json()
+    assert r["guard"]["state"] == "watch" and r["guard"]["unauth"] == 0 and len(r["sessions"]["devices"]) == 3
+    assert call(a, "post", f"{API}/accounts/10/guard/allow", json={"session_id": "p1", "allow": True}).status_code == 400
+    assert call(a, "post", f"{API}/accounts/10/guard/open", json={"minutes": 10}).status_code == 400
+    # 就算以前存过授权记录，Plus 账号也不踢
+    with ctx.app.app_context():
+        gptguard.update(lambda g: gptguard.acct(g, 10)["allow"].append("p1"))
+        gptguard.run_once()
+    assert all(aid != 10 for aid, _ in fake.revoked)
+    assert len(fake.devices[10]) == 3
+    # 手动退出 Plus 账号的设备还是可以
+    assert call(a, "post", f"{API}/accounts/10/sessions/revoke", json={"session_id": "p2"}).get_json()["guard"]["state"] == "watch"

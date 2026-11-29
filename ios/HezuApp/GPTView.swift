@@ -230,7 +230,7 @@ struct GPTRow: View {
                 if let d = store.devices[String(a.int("id"))] {
                     if !d.str("error").isEmpty { Tag(text: "设备 ?", color: .gray) }
                     else if ["on", "settle"].contains(d.str("guard")) { Tag(text: "🛡 \(d.int("n")) 台设备" + (d.int("unauth") > 0 ? " · \(d.int("unauth")) 个未授权" : ""), color: d.int("unauth") > 0 ? .bad : .good) }
-                    else { Tag(text: "\(d.int("n")) 台设备" + (d.int("odd") > 0 ? " · \(d.int("odd")) 个异地" : "") + " · 未设授权", color: d.int("odd") > 0 ? .bad : .gray) }
+                    else { Tag(text: "\(d.int("n")) 台设备" + (d.int("odd") > 0 ? " · \(d.int("odd")) 个异地" : "") + (d.str("guard") == "watch" ? "" : " · 未设授权"), color: d.int("odd") > 0 ? .bad : .gray) }
                 }
                 ResetTag(r: a.dict("resets"))
                 Spacer()
@@ -364,6 +364,10 @@ struct GPTDetail: View {
                     let state = guardInfo.str("state")
                     let guarding = state == "on" || state == "settle"
                     let openLeft = max(0, (guardInfo.int("openUntil") - Int(Date().timeIntervalSince1970) + 59) / 60)
+                    let watch = state == "watch"
+                    if watch {
+                        Label("只监测：Plus 账号只看登录设备数量，不用授权，也不会自动踢", systemImage: "eye").font(.caption).foregroundStyle(.secondary)
+                    } else {
                     VStack(alignment: .leading, spacing: 6) {
                         Label(state == "on" ? "守护中：没授权的设备每 5 分钟检查一次，自动踢掉" :
                               state == "settle" ? "刚改过授权，3 分钟后开始踢没授权的设备" :
@@ -374,6 +378,7 @@ struct GPTDetail: View {
                         Button(openLeft > 0 ? "结束放行（还剩 \(openLeft) 分钟）" : "允许新设备登录 10 分钟") {
                             act("open") { apply(try await api.post("/api/app/gpt/accounts/\(id)/guard/open", ["minutes": openLeft > 0 ? 0 : 10])); if openLeft == 0 { toast.show("10 分钟内新登录的设备会自动授权") } }
                         }.buttonStyle(.bordered).controlSize(.small)
+                    }
                     }
                     ForEach(Array(list.enumerated()), id: \.offset) { _, d in
                         let mark = (marks[d.str("session_id")] as? String) ?? "no"
@@ -388,7 +393,7 @@ struct GPTDetail: View {
                             Text([d.str("description"), place(d)].filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(bad ? Color.bad : .secondary)
                             if d.bool("is_current_device") {
                                 Text("sub2api 在用：这是 sub2api 调用这个账号的登录，永远放行，不能退出").font(.caption2).foregroundStyle(.tertiary)
-                            } else {
+                            } else if !watch {
                                 HStack {
                                     if bad { Text("未授权 · 会被踢").font(.caption2.weight(.semibold)).foregroundStyle(Color.bad) }
                                     else if mark == "open" { Text("放行中").font(.caption2).foregroundStyle(.secondary) }
@@ -613,7 +618,7 @@ struct GPTGuardView: View {
     var body: some View {
         List {
             Section {
-                Toggle("打开登录守护（所有 GPT 账号）", isOn: Binding(get: { g.bool("enabled") }, set: { on in
+                Toggle("打开登录守护（Pro 账号）", isOn: Binding(get: { g.bool("enabled") }, set: { on in
                     Task { do { g = try await api.post("/api/app/gpt/guard", ["enabled": on]).dict("guard"); toast.show(on ? "登录守护已打开" : "登录守护已关闭"); await store.load() } catch { toast.show(error.localizedDescription) } }
                 }))
                 Button {
@@ -629,7 +634,7 @@ struct GPTGuardView: View {
                 } label: { HStack { Label("立即检查一次", systemImage: "checkmark.shield"); Spacer(); if busy { ProgressView() } } }.disabled(busy)
                 if g.int("last") > 0 { LabeledContent("上次检查", value: signedAgo(g.int("last"))) }
                 if !g.str("error").isEmpty { Text(g.str("error")).font(.caption).foregroundStyle(Color.bad) }
-            } footer: { Text("每 5 分钟检查一次每个账号的登录设备，没授权的自动退出。账号还没授权任何设备时不会踢；sub2api 自己的登录永远放行。在账号详情的「登录设备」里点「授权」。") }
+            } footer: { Text("只守护 Pro 账号，Plus 账号只监测设备数量。每 5 分钟检查一次 Pro 账号的登录设备，没授权的自动退出。账号还没授权任何设备时不会踢；sub2api 自己的登录永远放行。在账号详情的「登录设备」里点「授权」。") }
             Section("记录") {
                 let log = g.list("log")
                 ForEach(Array(log.enumerated()), id: \.offset) { _, e in

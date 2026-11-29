@@ -5,6 +5,7 @@ ChatGPT 给的设备信息很粗（十几个会话都是「Windows 10 · 网页 
 这时候在账号上点「允许新设备登录 10 分钟」，这段时间里新登录的会话自动算授权。
 
 规则：
+- 只守护 Pro 账号；Plus 账号只监测设备数量，不授权、不踢。
 - sub2api 自己正在用的会话（is_current_device）永远放行，sub2api 也会拒绝退出它。
 - 一个账号还没标记任何授权设备时不踢（避免刚上线就把所有人踢光），页面上会提示。
 - 刚改过授权的账号等 3 分钟再踢，留时间把几台设备都标完。
@@ -67,6 +68,28 @@ def update(fn):
         return out if out is not None else g
 
 
+# ---------- 哪些账号守护 ----------
+def guarded(plan):
+    """只守护 Pro 账号（plan_type 是 pro 开头的）；Plus 等其他套餐只看设备数量"""
+    return str(plan or "").strip().lower().startswith("pro")
+
+
+def plan_of(a):
+    return (a.get("credentials") or {}).get("plan_type") or a.get("parent_plan_type") or ""
+
+
+_plans = {"at": 0, "map": {}}
+
+
+def plans(fresh=False):
+    """账号 id → 套餐（1 分钟缓存）"""
+    if fresh or time.monotonic() - _plans["at"] > 60:
+        data = gptlink.call("GET", "/api/v1/admin/accounts", query={"platform": "openai", "page": 1, "page_size": 1000})
+        _plans["map"] = {a["id"]: plan_of(a) for a in (data or {}).get("items") or [] if a.get("id") is not None}
+        _plans["at"] = time.monotonic()
+    return _plans["map"]
+
+
 # ---------- 判断 ----------
 def opened_for(a, d, now=None):
     """这个会话是不是在「允许新设备登录」的时间段里登录的"""
@@ -76,9 +99,13 @@ def opened_for(a, d, now=None):
     return bool(until and start <= created <= until and created <= now + 60)
 
 
-def view(g, aid, data, now=None):
+def view(g, aid, data, now=None, plan="pro"):
     """给页面看的：每台设备是否授权、这个账号守护状态"""
     now = now or time.time()
+    if not guarded(plan):
+        devices = (data or {}).get("devices") or []
+        return {"state": "watch", "note": "Plus 账号只监测设备数量，不会踢", "unauth": 0, "openUntil": 0, "settleUntil": 0,
+                "devices": {d.get("session_id") or "": "current" if d.get("is_current_device") else "watch" for d in devices}}
     a = g["accounts"].get(str(aid)) or {}
     allow = set(a.get("allow") or [])
     devices = (data or {}).get("devices") or []
@@ -104,9 +131,11 @@ def view(g, aid, data, now=None):
             "settleUntil": settle if settle > now else 0}
 
 
-def plan(g, aid, data, now=None):
+def plan(g, aid, data, now=None, acct_plan="pro"):
     """这一轮这个账号要做什么：返回 (要自动授权的会话, 要踢的设备)"""
     now = now or time.time()
+    if not guarded(acct_plan):
+        return [], []
     a = g["accounts"].get(str(aid)) or {}
     allow = set(a.get("allow") or [])
     devices = (data or {}).get("devices") or []
@@ -147,6 +176,8 @@ def _run():
         return {"skipped": "还没设置 sub2api"}
     data = gptlink.call("GET", "/api/v1/admin/accounts", query={"platform": "openai", "page": 1, "page_size": 1000}, url=url, key=key)
     accounts = [a for a in (data or {}).get("items") or [] if a.get("id") is not None and a.get("type") == "oauth"]
+    _plans["map"] = {a["id"]: plan_of(a) for a in accounts}
+    _plans["at"] = time.monotonic()
     kicked, errors = 0, []
     for ac in accounts:
         aid, name = ac["id"], ac.get("name") or f"#{ac['id']}"
@@ -158,7 +189,7 @@ def _run():
         gptlink.sessions_put(aid, sess)
         with _lock:
             g = load()
-            grant, kick = plan(g, aid, sess)
+            grant, kick = plan(g, aid, sess, acct_plan=plan_of(ac))
             a = acct(g, aid)
             present = {d.get("session_id") for d in sess.get("devices") or []}
             # 已经退出的会话不用再记着；放行窗口里新登录的自动加入授权
@@ -256,7 +287,7 @@ def install(core):
     def gpt_guard_account(aid):
         data = gptlink.sessions_cached(aid, lambda: gptlink.call("GET", f"/api/v1/admin/openai/accounts/{aid}/sessions", timeout=60),
                                        fresh=request.args.get("fresh") == "1")
-        return jsonify(ok=True, sessions=data, guard=view(load(), aid, data))
+        return jsonify(ok=True, sessions=data, guard=view(load(), aid, data, plan=plans().get(aid, "")))
 
     @app.route(P + "accounts/<int:aid>/guard/allow", methods=["POST"])
     @lim
@@ -267,6 +298,8 @@ def install(core):
         if not sid:
             return jsonify(ok=False, error="缺少会话"), 400
         on = bool(d.get("allow"))
+        if not guarded(plans().get(aid, "")):
+            return jsonify(ok=False, error="Plus 账号只监测设备数量，不用授权"), 400
 
         def fn(g):
             a = acct(g, aid)
@@ -277,7 +310,7 @@ def install(core):
             a["changedAt"] = int(time.time())
         g = update(fn)
         data = gptlink.sessions_cached(aid, lambda: gptlink.call("GET", f"/api/v1/admin/openai/accounts/{aid}/sessions", timeout=60))
-        return jsonify(ok=True, sessions=data, guard=view(g, aid, data))
+        return jsonify(ok=True, sessions=data, guard=view(g, aid, data, plan=plans().get(aid, "")))
 
     @app.route(P + "accounts/<int:aid>/guard/open", methods=["POST"])
     @lim
@@ -289,6 +322,8 @@ def install(core):
         except (TypeError, ValueError):
             minutes = OPEN_DEFAULT
         now = int(time.time())
+        if not guarded(plans().get(aid, "")):
+            return jsonify(ok=False, error="Plus 账号只监测设备数量，不用放行"), 400
 
         def fn(g):
             a = acct(g, aid)
@@ -298,6 +333,6 @@ def install(core):
                 a["openUntil"] = now - 1
         g = update(fn)
         data = gptlink.sessions_cached(aid, lambda: gptlink.call("GET", f"/api/v1/admin/openai/accounts/{aid}/sessions", timeout=60))
-        return jsonify(ok=True, sessions=data, guard=view(g, aid, data))
+        return jsonify(ok=True, sessions=data, guard=view(g, aid, data, plan=plans().get(aid, "")))
 
     return run_once

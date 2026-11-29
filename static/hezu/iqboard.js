@@ -116,6 +116,10 @@
         title: c.unauth ? c.unauth + ' 个没授权的登录，' + (c.guard === 'on' ? '下次检查会自动踢掉' : '改完授权 3 分钟后开始踢') : '只有授权的设备登录着',
         onclick: () => detail(a) }, '🛡 ' + c.n + ' 台设备' + (c.unauth ? ' · ' + c.unauth + ' 个未授权' : ''));
     }
+    if (c.guard === 'watch') {
+      return h('button', { class: 'gpt-devchip' + (c.odd ? ' odd' : ''), type: 'button', title: (c.odd ? '有 ' + c.odd + ' 个登录不在常用地点（' + c.usual + '）。' : '') + 'Plus 账号只监测设备数量，不会自动踢',
+        onclick: () => detail(a) }, '💻 ' + c.n + ' 台设备' + (c.odd ? ' · ' + c.odd + ' 个异地' : ''));
+    }
     return h('button', { class: 'gpt-devchip' + (c.odd ? ' odd' : ''), type: 'button', title: (c.odd ? '有 ' + c.odd + ' 个登录不在常用地点（' + c.usual + '）。' : '') + '还没标记授权设备，登录守护没开始',
       onclick: () => detail(a) }, '💻 ' + c.n + ' 台设备' + (c.odd ? ' · ' + c.odd + ' 个异地' : '') + ' · 未设授权');
   }
@@ -325,7 +329,9 @@
         try { redraw(await api('POST', 'accounts/' + a.id + '/guard/open', { minutes: 0 })); } catch (e) { toast(e.message); } } })
       : h('button', { class: 'btn small', type: 'button', text: '允许新设备登录 10 分钟', title: '这 10 分钟里新登录的设备自动算授权（自己的设备退出后重新登录、换了新设备时用）', onclick: async () => {
         try { redraw(await api('POST', 'accounts/' + a.id + '/guard/open', { minutes: 10 })); toast('10 分钟内新登录的设备会自动授权'); } catch (e) { toast(e.message); } } });
-    const head = h('div', { class: 'gpt-guard ' + g.state },
+    const watch = g.state === 'watch';
+    const head = watch ? h('div', { class: 'gpt-guard watch' }, h('div', { class: 'small' }, h('b', { text: '只监测' }), ' Plus 账号只看登录设备数量，不用授权，也不会自动踢；需要的话可以手动退出某台设备。'))
+      : h('div', { class: 'gpt-guard ' + g.state },
       h('div', { class: 'small' }, h('b', { text: g.state === 'on' ? '🛡 守护中' : g.state === 'settle' ? '🛡 马上开始守护' : g.state === 'off' ? '登录守护已关闭' : '登录守护：还没授权设备' }),
         ' ' + (g.state === 'idle' ? '把你自己的设备点「授权」，其他没授权的会被自动踢掉（每 5 分钟检查一次）。' :
           g.state === 'settle' ? '刚改过授权，3 分钟后开始踢没授权的设备，趁现在把要留的都授权好。' :
@@ -354,7 +360,7 @@
             try { redraw(await api('POST', 'accounts/' + a.id + '/sessions/revoke', { session_id: d.session_id })); toast('已退出这台设备'); }
             catch (err) { toast(err.message); e.target.disabled = false; e.target.textContent = '退出'; }
           } });
-          ctl = h('div', { class: 'gpt-dev-ctl' }, tog, out);
+          ctl = h('div', { class: 'gpt-dev-ctl' }, watch ? null : tog, out);
         }
         return h('div', { class: 'gpt-dev' + (bad ? ' odd' : '') + (mark === 'allow' ? ' ok' : '') },
           h('div', { class: 'gpt-dev-main' },
@@ -365,7 +371,7 @@
           ctl);
       }),
       list.length ? null : h('div', { class: 'faint', text: '没有登录着的设备' }),
-      h('div', { class: 'faint small', text: '查询结果会缓存 10 分钟，点「重新查询」拿最新的。授权认的是这一次登录：设备退出后再登录会变成新的一条，先点「允许新设备登录 10 分钟」再登录就行。' }));
+      h('div', { class: 'faint small', text: watch ? '查询结果会缓存 10 分钟，点「重新查询」拿最新的。退出后对方要重新登录。' : '查询结果会缓存 10 分钟，点「重新查询」拿最新的。授权认的是这一次登录：设备退出后再登录会变成新的一条，先点「允许新设备登录 10 分钟」再登录就行。' }));
   }
 
   // ---------- 登录守护 ----------
@@ -382,8 +388,8 @@
       } });
       const act = { kick: ['已踢掉', 'bad'], allow: ['自动授权', 'good'], fail: ['踢失败', 'muted'] };
       setKids(box,
-        h('label', { class: 'check' }, sw, '打开登录守护（所有 GPT 账号）'),
-        h('div', { class: 'small muted', text: '每 5 分钟检查一次每个账号的登录设备，没授权的自动退出。账号还没授权任何设备时不会踢；sub2api 自己的登录永远放行。在账号详情的「登录设备」里点「授权」。' }),
+        h('label', { class: 'check' }, sw, '打开登录守护（Pro 账号）'),
+        h('div', { class: 'small muted', text: '只守护 Pro 账号，Plus 账号只监测设备数量。每 5 分钟检查一次 Pro 账号的登录设备，没授权的自动退出。账号还没授权任何设备时不会踢；sub2api 自己的登录永远放行。在账号详情的「登录设备」里点「授权」。' }),
         h('div', { class: 'gpt-ops' }, run, h('span', { class: 'small faint', text: g.last ? '上次检查 ' + ago(g.last) : '还没检查过' })),
         g.error ? h('div', { class: 'neg small', text: g.error }) : null,
         h('div', { class: 'gpt-sec' }, h('b', { text: '记录' })),

@@ -369,7 +369,7 @@ def install(core):
         data = call("POST", f"/api/v1/admin/openai/accounts/{aid}/sessions/revoke", body={"session_id": sid}, timeout=90)
         sessions_put(aid, data)
         import gptguard
-        return jsonify(ok=True, sessions=data, guard=gptguard.view(gptguard.load(), aid, data))
+        return jsonify(ok=True, sessions=data, guard=gptguard.view(gptguard.load(), aid, data, plan=gptguard.plans().get(aid, "")))
 
     @app.route(PREFIX + "sessions/summary")
     @gpt_limit
@@ -381,15 +381,17 @@ def install(core):
         if not (url and key):
             return jsonify(ok=True, counts={})
         data = call("GET", "/api/v1/admin/accounts", query={"platform": "openai", "page": 1, "page_size": 1000})
-        ids = [a["id"] for a in (data or {}).get("items") or [] if a.get("id") is not None and a.get("type") == "oauth"]
+        items = [a for a in (data or {}).get("items") or [] if a.get("id") is not None and a.get("type") == "oauth"]
+        ids = [a["id"] for a in items]
         fresh = request.args.get("fresh") == "1"
         import gptguard
         guard = gptguard.load()
+        plan_by = {a["id"]: gptguard.plan_of(a) for a in items}
 
         def one(aid):
             try:
                 v = sessions_cached(aid, lambda: call("GET", f"/api/v1/admin/openai/accounts/{aid}/sessions", url=url, key=key, timeout=40), fresh=fresh)
-                gv = gptguard.view(guard, aid, v)
+                gv = gptguard.view(guard, aid, v, plan=plan_by.get(aid, ""))
                 return aid, {**sessions_brief(v), "guard": gv["state"], "unauth": gv["unauth"]}
             except Exception as e:      # 某个账号查不了（令牌失效等）不影响其他账号
                 return aid, {"error": str(e)[:120]}
