@@ -54,7 +54,10 @@ textarea { font: inherit; color: inherit; }
 .gpt-bar small { font-size: 11px; color: var(--text3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .gpt-actions { display: flex; gap: 6px; }
 
-dialog.dlg.gpt-detail, dialog.dlg.gpt-auth { width: min(640px, calc(100vw - 24px)); }
+dialog.dlg.gpt-auth { width: min(640px, calc(100vw - 24px)); }
+dialog.dlg.gpt-detail { width: min(780px, calc(100vw - 24px)); }
+.gpt-detail .body, .gpt-detail .gpt-devs { grid-template-columns: minmax(0, 1fr); overflow-x: hidden; }
+.gpt-detail .gpt-dev > * { min-width: 0; }
 .gpt-detail .body, .gpt-auth .body { white-space: normal; max-height: calc(100vh - 170px); overflow-y: auto; }
 .gpt-kv { display: grid; grid-template-columns: 90px 1fr; gap: 6px 12px; font-size: 13.5px; }
 .gpt-sec { display: flex; align-items: center; justify-content: space-between; margin-top: 6px; }
@@ -85,6 +88,7 @@ dialog.dlg.gpt-detail, dialog.dlg.gpt-auth { width: min(640px, calc(100vw - 24px
 .gpt-dev-main { flex: 1; min-width: 0; }
 .gpt-dev-main .gpt-badge { margin-left: 6px; }
 .gpt-dev .r { text-align: right; white-space: pre-line; flex: none; }
+.gpt-dev-main .small { overflow-wrap: anywhere; }
 
 .gpt-devchip { border: 1px solid var(--line); background: none; border-radius: 999px; padding: 1px 9px; font: inherit; font-size: 12px; color: var(--text2); cursor: pointer; }
 .gpt-devchip:hover { background: var(--hover); }
