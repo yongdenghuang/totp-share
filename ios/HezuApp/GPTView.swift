@@ -16,9 +16,16 @@ final class GPTStore: ObservableObject {
     /// 账号 id → 登录设备概况 {n, odd, usual} 或 {error}（服务器缓存 10 分钟）
     @Published var devices: [String: JSON] = [:]
 
-    /// fresh=false：用服务器 15 秒内的缓存（刚打开页面时），其余时候都拿最新的
-    func load(fresh: Bool = true) async {
+    @Published var refreshing = false
+    var lastLoad = Date.distantPast
+
+    /// fresh=false：用服务器 15 秒内的缓存（刚打开页面时），其余时候都拿最新的。
+    /// 登录设备数默认用服务器的缓存（后台守护每 5 分钟会更新它）；devicesFresh=true 才重新去 ChatGPT 查。
+    func load(fresh: Bool = true, devicesFresh: Bool = false) async {
         let q = fresh ? "?fresh=1" : ""
+        let dq = devicesFresh ? "?fresh=1" : ""
+        refreshing = true
+        defer { refreshing = false; lastLoad = Date() }
         do {
             let c = try await api.get("/api/app/gpt/config")
             url = c.str("url")
@@ -29,7 +36,7 @@ final class GPTStore: ObservableObject {
             accounts = try await a.list("accounts")
             plan = (try? await p.dict("plan")) ?? [:]
             error = nil
-            Task { if let d = try? await api.get("/api/app/gpt/sessions/summary" + q) { devices = d.dict("counts").compactMapValues { $0 as? JSON } } }
+            Task { if let d = try? await api.get("/api/app/gpt/sessions/summary" + dq) { devices = d.dict("counts").compactMapValues { $0 as? JSON } } }
         } catch { self.error = error.localizedDescription }
         loaded = true
     }
@@ -83,7 +90,8 @@ struct GPTView: View {
     @State private var adding = false
     @State private var showConfig = false
     @State private var filter = ""
-    @AppStorage("gpt.showPlus") private var showPlus = false   // 主要看 Pro 账号，Plus 默认收起来
+    @AppStorage("gpt.showPlus") private var showPlus = false
+    @Environment(\.scenePhase) private var phase   // 主要看 Pro 账号，Plus 默认收起来
     @State private var minutesText = ""
     @FocusState private var minutesFocused: Bool
 
@@ -93,7 +101,21 @@ struct GPTView: View {
             else { list }
         }
         .navigationTitle("GPT 账号")
-        .task { store.api = api; if !store.loaded { await store.load(fresh: false) } }
+        .task {
+            // 打开这一页就拿最新的；停在这一页时每分钟自动刷新一次（离开这一页就停）
+            store.api = api
+            if !store.loaded { await store.load(fresh: false) }
+            else if Date().timeIntervalSince(store.lastLoad) > 5 { await store.load() }
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 60_000_000_000)
+                if Task.isCancelled { break }
+                if phase == .active { await store.load() }
+            }
+        }
+        .onChange(of: phase) { p in
+            // 切回 App 时，超过 30 秒没刷新就刷新一次
+            if p == .active, store.loaded, Date().timeIntervalSince(store.lastLoad) > 30 { Task { await store.load() } }
+        }
         .sheet(isPresented: $adding, onDismiss: { Task { await store.load() } }) { GPTAuthSheet() }
         .sheet(isPresented: $showConfig, onDismiss: { Task { await store.load() } }) { NavigationStack { GPTSetupView(done: { showConfig = false }) } }
     }
@@ -117,9 +139,14 @@ struct GPTView: View {
         }
         .listStyle(.insetGrouped)
         .moduleBackground(Theme.gpt)
-        .refreshable { await store.load() }
+        .refreshable { await store.load(devicesFresh: true) }
         .toolbar {
             ToolbarItem(placement: .primaryAction) { Button { adding = true } label: { Image(systemName: "plus") } }
+            ToolbarItem(placement: .primaryAction) {
+                Button { Task { await store.load(devicesFresh: true) } } label: {
+                    if store.refreshing { ProgressView() } else { Image(systemName: "arrow.clockwise") }
+                }.disabled(store.refreshing).help("刷新（连登录设备一起重新查）")
+            }
             ToolbarItem(placement: .navigationBarLeading) { Button { showConfig = true } label: { Image(systemName: "gearshape") } }
             ToolbarItem(placement: .navigationBarLeading) { NavigationLink { GPTGuardView() } label: { Image(systemName: "shield.lefthalf.filled") } }
         }
