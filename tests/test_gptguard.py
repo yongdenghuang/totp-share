@@ -24,17 +24,24 @@ class Fake:
                         8: [dev("cur8", current=True), dev("x8")],
                         10: [dev("cur10", current=True), dev("p1"), dev("p2", city="Tokyo")]}
         self.revoked = []
+        self.items = [{"id": 7, "name": "pro-01", "type": "oauth", "credentials": {"plan_type": "pro"}},
+                      {"id": 8, "name": "pro-02", "type": "oauth", "credentials": {"plan_type": "pro"}},
+                      {"id": 10, "name": "plus-01", "type": "oauth", "credentials": {"plan_type": "plus"}},
+                      {"id": 9, "name": "apikey", "type": "apikey"}]
+        self.fail = set()          # 这些会话踢的时候报错
+        self.on_revoke = None      # 踢完一个之后调用（模拟同一轮里有人在页面上改设置）
 
     def __call__(self, method, path, body=None, query=None, url=None, key=None, timeout=None):
         if path == "/api/v1/admin/accounts":
-            return {"items": [{"id": 7, "name": "pro-01", "type": "oauth", "credentials": {"plan_type": "pro"}},
-                              {"id": 8, "name": "pro-02", "type": "oauth", "credentials": {"plan_type": "pro"}},
-                              {"id": 10, "name": "plus-01", "type": "oauth", "credentials": {"plan_type": "plus"}},
-                              {"id": 9, "name": "apikey", "type": "apikey"}]}
+            return {"items": [dict(a) for a in self.items]}
         aid = int(path.split("/accounts/")[1].split("/")[0])
         if path.endswith("/sessions/revoke"):
             assert not any(d["session_id"] == body["session_id"] and d["is_current_device"] for d in self.devices[aid])
+            if body["session_id"] in self.fail:
+                raise gptlink.Sub2apiError("OpenAI 暂时出错")
             self.revoked.append((aid, body["session_id"]))
+            if self.on_revoke:
+                self.on_revoke()
             self.devices[aid] = [d for d in self.devices[aid] if d["session_id"] != body["session_id"]]
         return {"devices": [dict(d) for d in self.devices[aid]], "fetched_at": 1}
 
@@ -154,3 +161,89 @@ def test_pro_account_can_be_set_free(ctx, monkeypatch):
     with ctx.app.app_context():
         gptguard.run_once()
     assert sorted(fake.revoked) == [(7, "other1"), (7, "other2")]
+
+
+def test_settings_changed_mid_round_are_respected(ctx, monkeypatch):
+    """算完要踢谁之后，同一轮里刚设成不限制的号，剩下的不再踢"""
+    fake = setup(ctx, monkeypatch)
+    monkeypatch.setattr(gptguard, "SETTLE", 0)
+    a = ctx.admin()
+    call(a, "post", f"{API}/accounts/7/guard/allow", json={"session_id": "mine", "allow": True})
+    fake.on_revoke = lambda: gptguard.update(lambda g: gptguard.acct(g, 7).update(free=True))
+    with ctx.app.app_context():
+        gptguard.run_once()
+    assert len(fake.revoked) == 1                  # 踢了第一个，第二个前看到已经不限制了
+    assert len(fake.devices[7]) == 3
+
+
+def test_failed_kick_is_logged_once_per_hour(ctx, monkeypatch):
+    fake = setup(ctx, monkeypatch)
+    monkeypatch.setattr(gptguard, "SETTLE", 0)
+    a = ctx.admin()
+    call(a, "post", f"{API}/accounts/7/guard/allow", json={"session_id": "mine", "allow": True})
+    fake.fail = {"other1"}
+    with ctx.app.app_context():
+        gptguard.run_once()
+        gptguard.run_once()
+        acts = [(e["act"], e["who"]) for e in gptguard.load()["log"]]
+    assert [x[0] for x in acts].count("fail") == 1 and [x[0] for x in acts].count("kick") == 1
+    monkeypatch.setattr(gptguard, "FAIL_QUIET", 0)
+    with ctx.app.app_context():
+        gptguard.run_once()
+        assert [e["act"] for e in gptguard.load()["log"]].count("fail") == 2
+    fake.fail = set()
+    with ctx.app.app_context():
+        gptguard.run_once()
+        g = gptguard.load()
+    assert (7, "other1") in fake.revoked and not g["accounts"]["7"].get("failed")
+
+
+def test_empty_device_list_keeps_authorizations(ctx, monkeypatch):
+    """这次没查对（连 sub2api 自己那个都没有）时，不清掉授权记录"""
+    fake = setup(ctx, monkeypatch)
+    a = ctx.admin()
+    call(a, "post", f"{API}/accounts/7/guard/allow", json={"session_id": "mine", "allow": True})
+    fake.devices[7] = []
+    with ctx.app.app_context():
+        gptguard.run_once()
+        assert gptguard.load()["accounts"]["7"]["allow"] == ["mine"]
+
+
+def test_quiet_round_writes_only_the_check_time(ctx, monkeypatch):
+    setup(ctx, monkeypatch)
+    saves = []
+    orig = gptguard.save
+    monkeypatch.setattr(gptguard, "save", lambda g: (saves.append(1), orig(g)))
+    with ctx.app.app_context():
+        gptguard.run_once()
+    assert len(saves) == 1
+
+
+def test_overview_and_recent_records(ctx, monkeypatch):
+    fake = setup(ctx, monkeypatch)
+    monkeypatch.setattr(gptguard, "SETTLE", 0)
+    a = ctx.admin()
+    call(a, "post", f"{API}/accounts/7/guard/allow", json={"session_id": "mine", "allow": True})
+    call(a, "post", f"{API}/accounts/8/guard/limit", json={"limit": False})
+    with ctx.app.app_context():
+        gptguard.run_once()
+    rows = {r["id"]: r for r in call(a, "get", f"{API}/guard").get_json()["guard"]["accounts"]}
+    assert set(rows) == {7, 8}                     # 只列 Pro 号
+    assert rows[7]["state"] == "on" and rows[7]["n"] == 2 and rows[7]["allowed"] == 1 and rows[7]["kicks"] == 2 and rows[7]["lastKick"]
+    assert rows[8]["state"] == "free" and rows[8]["kicks"] == 0 and rows[7]["name"] == "pro-01"
+    r = call(a, "get", f"{API}/accounts/7/guard").get_json()["guard"]
+    assert [e["act"] for e in r["recent"]] == ["kick", "kick"]
+    # 不限制的号也标出授权过的设备
+    call(a, "post", f"{API}/accounts/7/guard/limit", json={"limit": False})
+    r = call(a, "get", f"{API}/accounts/7/guard").get_json()["guard"]
+    assert r["state"] == "free" and r["devices"]["mine"] == "allow" and r["devices"]["cur"] == "current"
+
+
+def test_new_account_is_not_mistaken_for_plus(ctx, monkeypatch):
+    fake = setup(ctx, monkeypatch)
+    a = ctx.admin()
+    call(a, "get", f"{API}/accounts/7/guard")                                  # 套餐缓存里还没有 11
+    fake.items.append({"id": 11, "name": "pro-new", "type": "oauth", "credentials": {"plan_type": "pro"}})
+    fake.devices[11] = [dev("cur11", current=True), dev("n1")]
+    r = call(a, "get", f"{API}/accounts/11/guard").get_json()["guard"]
+    assert r["state"] == "idle"

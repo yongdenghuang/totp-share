@@ -1158,6 +1158,11 @@ komari.install(sys.modules[__name__])
 import adspower   # noqa: E402
 adspower.install(sys.modules[__name__])
 
+# 线上（gunicorn）worker 一启动就开始后台检查，不用等重启后第一次有人打开网页
+if "gunicorn" in sys.modules:
+    gptguard.start_thread()
+    komari.start_thread()
+
 if __name__ == "__main__":
     app.run(host=os.environ.get("BIND_ADDR", "127.0.0.1"),
             port=int(os.environ.get("PORT", "5000")), debug=False)

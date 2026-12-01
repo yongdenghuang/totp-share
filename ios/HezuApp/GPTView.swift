@@ -266,7 +266,7 @@ struct GPTRow: View {
                 if let d = store.devices[String(a.int("id"))] {
                     if !d.str("error").isEmpty { Tag(text: "设备 ?", color: .gray) }
                     else if ["on", "settle"].contains(d.str("guard")) { Tag(text: "🛡 \(d.int("n")) 台设备" + (d.int("unauth") > 0 ? " · \(d.int("unauth")) 个未授权" : ""), color: d.int("unauth") > 0 ? .bad : .good) }
-                    else { Tag(text: "\(d.int("n")) 台设备" + (d.int("odd") > 0 ? " · \(d.int("odd")) 个异地" : "") + (d.str("guard") == "watch" ? "" : d.str("guard") == "free" ? " · 不限制" : " · 未设授权"), color: d.int("odd") > 0 ? .bad : .gray) }
+                    else { Tag(text: "\(d.int("n")) 台设备" + (d.int("odd") > 0 ? " · \(d.int("odd")) 个异地" : "") + (d.str("guard") == "watch" ? "" : d.str("guard") == "free" ? " · 不限制" : d.str("guard") == "off" ? " · 守护已关" : " · 未设授权"), color: d.int("odd") > 0 ? .bad : .gray) }
                 }
                 ResetTag(r: a.dict("resets"))
                 Spacer()
@@ -452,6 +452,8 @@ struct GPTDetail: View {
                                         }
                                     }.buttonStyle(.bordered).controlSize(.small).tint(mark == "allow" ? Color.good : nil)
                                 }
+                            } else if mark == "allow" {
+                                Text("已授权 · 恢复限制后继续放行").font(.caption2.weight(.semibold)).foregroundStyle(Color.good)
                             }
                         }
                         .listRowBackground(bad ? Color.bad.opacity(0.08) : mark == "allow" ? Color.good.opacity(0.07) : nil)
@@ -463,6 +465,20 @@ struct GPTDetail: View {
                         }
                     }
                     if list.isEmpty { Text("没有登录着的设备").foregroundStyle(.secondary) }
+                    let rec = guardInfo.list("recent")
+                    if !rec.isEmpty {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text("这个号最近的守护记录").font(.caption).foregroundStyle(.secondary)
+                            ForEach(Array(rec.enumerated()), id: \.offset) { _, e in
+                                HStack(spacing: 6) {
+                                    GuardActTag(act: e.str("act"))
+                                    Text(e.str("who")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                    Spacer()
+                                    Text(signedAgo(e.int("t"))).font(.caption2).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
                 } else if let e = devError {
                     Text(e).font(.caption).foregroundStyle(Color.bad)
                 } else {
@@ -661,6 +677,7 @@ struct GPTGuardView: View {
     @EnvironmentObject var toast: Toast
     @State private var g: JSON = [:]
     @State private var busy = false
+    @State private var limiting = 0
 
     var body: some View {
         List {
@@ -681,14 +698,33 @@ struct GPTGuardView: View {
                 } label: { HStack { Label("立即检查一次", systemImage: "checkmark.shield"); Spacer(); if busy { ProgressView() } } }.disabled(busy)
                 if g.int("last") > 0 { LabeledContent("上次检查", value: signedAgo(g.int("last"))) }
                 if !g.str("error").isEmpty { Text(g.str("error")).font(.caption).foregroundStyle(Color.bad) }
-            } footer: { Text("只守护 Pro 账号，Plus 账号只监测设备数量。每 5 分钟检查一次 Pro 账号的登录设备，没授权的自动退出。账号还没授权任何设备时不会踢；sub2api 自己的登录永远放行。在账号详情的「登录设备」里点「授权」。") }
+            } footer: { Text("每 5 分钟检查一次 Pro 账号的登录设备，没授权的自动退出；不想限制的 Pro 号可以在下面点「不限制」。Plus 账号只监测设备数量。账号还没授权任何设备时不会踢；sub2api 自己的登录永远放行。") }
+            let accts = g.list("accounts")
+            if !accts.isEmpty {
+                Section {
+                    ForEach(Array(accts.enumerated()), id: \.offset) { _, r in
+                        let st = stateTag(r.str("state"))
+                        HStack {
+                            NavigationLink { GPTDetail(id: r.int("id")) } label: {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack(spacing: 6) { Tag(text: st.0, color: st.1); Text(r.str("name")).fontWeight(.semibold).lineLimit(1) }
+                                    let line = summary(r)
+                                    if !line.isEmpty { Text(line).font(.caption).foregroundStyle(.secondary) }
+                                }
+                            }
+                            Button(r.str("state") == "free" ? "恢复限制" : "不限制") { limit(r) }
+                                .buttonStyle(.bordered).controlSize(.small).disabled(limiting == r.int("id"))
+                        }
+                    }
+                } header: { Text("Pro 账号") } footer: { Text("点账号进去授权设备。「不限制」的号只看设备数量、不踢，已授权的设备会留着，恢复限制后继续放行。") }
+            }
             Section("记录") {
                 let log = g.list("log")
                 ForEach(Array(log.enumerated()), id: \.offset) { _, e in
                     let act = e.str("act")
                     VStack(alignment: .leading, spacing: 3) {
                         HStack {
-                            Tag(text: act == "kick" ? "已踢掉" : act == "allow" ? "自动授权" : "踢失败", color: act == "kick" ? .bad : act == "allow" ? .good : .gray)
+                            GuardActTag(act: act)
                             Text(e.str("name")).fontWeight(.semibold)
                             Spacer()
                             Text(signedAgo(e.int("t"))).font(.caption).foregroundStyle(.secondary)
@@ -708,5 +744,45 @@ struct GPTGuardView: View {
 
     private func reload() async {
         do { g = try await api.get("/api/app/gpt/guard").dict("guard") } catch { toast.show(error.localizedDescription) }
+    }
+
+    private func stateTag(_ s: String) -> (String, Color) {
+        switch s {
+        case "on": return ("🛡 守护中", .good)
+        case "settle": return ("🛡 马上开始", .good)
+        case "free": return ("不限制", .gray)
+        case "off": return ("已关闭", .gray)
+        default: return ("未授权设备", .gray)
+        }
+    }
+
+    private func summary(_ r: JSON) -> String {
+        var p: [String] = []
+        if let n = r["n"] as? Int { p.append("\(n) 台设备") }
+        if r.int("allowed") > 0 { p.append("\(r.int("allowed")) 台已授权") }
+        if r.int("unauth") > 0 { p.append("\(r.int("unauth")) 个未授权") }
+        if r.int("kicks") > 0 { p.append("踢过 \(r.int("kicks")) 次（最近 \(signedAgo(r.int("lastKick")))）") }
+        return p.joined(separator: " · ")
+    }
+
+    private func limit(_ r: JSON) {
+        let on = r.str("state") == "free"
+        limiting = r.int("id")
+        Task {
+            do {
+                _ = try await api.post("/api/app/gpt/accounts/\(r.int("id"))/guard/limit", ["limit": on])
+                toast.show(on ? "已恢复限制，3 分钟后开始守护" : "这个号不再限制登录设备")
+                await reload(); await store.load()
+            } catch { toast.show(error.localizedDescription) }
+            limiting = 0
+        }
+    }
+}
+
+/// 登录守护记录的标签：已踢掉 / 自动授权 / 踢失败
+struct GuardActTag: View {
+    let act: String
+    var body: some View {
+        Tag(text: act == "kick" ? "已踢掉" : act == "allow" ? "自动授权" : "踢失败", color: act == "kick" ? .bad : act == "allow" ? .good : .gray)
     }
 }

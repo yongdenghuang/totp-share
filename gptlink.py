@@ -117,6 +117,13 @@ def sessions_put(aid, v):
         _sessions[aid] = (time.monotonic(), v)
 
 
+def sessions_peek(aid):
+    """缓存里最近一次查到的（不管过没过期），没查过就是 None"""
+    with _sessions_lock:
+        hit = _sessions.get(aid)
+    return hit[1] if hit else None
+
+
 def session_place(d):
     return ", ".join(x for x in (d.get("city"), d.get("region"), d.get("country")) if x)
 
@@ -369,7 +376,7 @@ def install(core):
         data = call("POST", f"/api/v1/admin/openai/accounts/{aid}/sessions/revoke", body={"session_id": sid}, timeout=90)
         sessions_put(aid, data)
         import gptguard
-        return jsonify(ok=True, sessions=data, guard=gptguard.view(gptguard.load(), aid, data, plan=gptguard.plans().get(aid, "")))
+        return jsonify(ok=True, sessions=data, guard=gptguard.view(gptguard.load(), aid, data, plan=gptguard.plan_for(aid)))
 
     @app.route(PREFIX + "sessions/summary")
     @gpt_limit
