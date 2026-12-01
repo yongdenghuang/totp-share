@@ -107,5 +107,6 @@ dialog.dlg.gpt-detail { width: min(780px, calc(100vw - 24px)); }
 .gpt-recent > .small { padding: 4px 0; }
 .gpt-name { border: 0; background: none; padding: 0; font: inherit; font-size: 13.5px; font-weight: 650; color: var(--text); cursor: pointer; text-align: left; }
 .gpt-name:hover { color: var(--accent); text-decoration: underline; }
+.gpt-hrow > .btn:last-child { margin-left: auto; }
 .gpt-guard.on { background: color-mix(in srgb, var(--good) 10%, transparent); }
 @media (max-width: 600px) { .gpt-dev { flex-wrap: wrap; } .gpt-dev .r { text-align: left; } }
