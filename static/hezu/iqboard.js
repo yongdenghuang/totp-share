@@ -116,8 +116,8 @@
         title: c.unauth ? c.unauth + ' 个没授权的登录，' + (c.guard === 'on' ? '下次检查会自动踢掉' : '改完授权 3 分钟后开始踢') : '只有授权的设备登录着',
         onclick: () => detail(a) }, '🛡 ' + c.n + ' 台设备' + (c.unauth ? ' · ' + c.unauth + ' 个未授权' : ''));
     }
-    if (c.guard === 'watch') {
-      return h('button', { class: 'gpt-devchip' + (c.odd ? ' odd' : ''), type: 'button', title: (c.odd ? '有 ' + c.odd + ' 个登录不在常用地点（' + c.usual + '）。' : '') + 'Plus 账号只监测设备数量，不会自动踢',
+    if (c.guard === 'watch' || c.guard === 'free') {
+      return h('button', { class: 'gpt-devchip' + (c.odd ? ' odd' : ''), type: 'button', title: (c.odd ? '有 ' + c.odd + ' 个登录不在常用地点（' + c.usual + '）。' : '') + (c.guard === 'free' ? '这个号设成了不限制登录设备，只看数量' : 'Plus 账号只监测设备数量，不会自动踢'),
         onclick: () => detail(a) }, '💻 ' + c.n + ' 台设备' + (c.odd ? ' · ' + c.odd + ' 个异地' : ''));
     }
     return h('button', { class: 'gpt-devchip' + (c.odd ? ' odd' : ''), type: 'button', title: (c.odd ? '有 ' + c.odd + ' 个登录不在常用地点（' + c.usual + '）。' : '') + '还没标记授权设备，登录守护没开始',
@@ -342,14 +342,24 @@
         try { redraw(await api('POST', 'accounts/' + a.id + '/guard/open', { minutes: 0 })); } catch (e) { toast(e.message); } } })
       : h('button', { class: 'btn small', type: 'button', text: '允许新设备登录 10 分钟', title: '这 10 分钟里新登录的设备自动算授权（自己的设备退出后重新登录、换了新设备时用）', onclick: async () => {
         try { redraw(await api('POST', 'accounts/' + a.id + '/guard/open', { minutes: 10 })); toast('10 分钟内新登录的设备会自动授权'); } catch (e) { toast(e.message); } } });
-    const watch = g.state === 'watch';
-    const head = watch ? h('div', { class: 'gpt-guard watch' }, h('div', { class: 'small' }, h('b', { text: '只监测' }), ' Plus 账号只看登录设备数量，不用授权，也不会自动踢；需要的话可以手动退出某台设备。'))
+    const free = g.state === 'free';
+    const watch = g.state === 'watch' || free;
+    const limitBtn = on => h('button', { class: 'btn small', type: 'button', text: on ? '恢复限制' : '不限制这个号',
+      title: on ? '恢复后按之前的授权记录守护，3 分钟后开始踢没授权的设备' : '不限制后只看设备数量，不会自动踢；授权记录会留着',
+      onclick: async e => {
+        if (!on && !await confirmBox('不限制这个号？', '「' + (a.name || a.email) + '」以后不再自动踢设备，只看登录数量。\n之前标的授权设备会留着，随时可以恢复限制。', '不限制')) return;
+        e.target.disabled = true;
+        try { redraw(await api('POST', 'accounts/' + a.id + '/guard/limit', { limit: on })); toast(on ? '已恢复限制，3 分钟后开始守护' : '这个号不再限制登录设备'); }
+        catch (err) { toast(err.message); e.target.disabled = false; }
+      } });
+    const head = free ? h('div', { class: 'gpt-guard watch' }, h('div', { class: 'small' }, h('b', { text: '不限制' }), ' 这个 Pro 号不限制登录设备，只看数量，不会自动踢；需要的话可以手动退出某台设备。'), limitBtn(true))
+      : watch ? h('div', { class: 'gpt-guard watch' }, h('div', { class: 'small' }, h('b', { text: '只监测' }), ' Plus 账号只看登录设备数量，不用授权，也不会自动踢；需要的话可以手动退出某台设备。'))
       : h('div', { class: 'gpt-guard ' + g.state },
       h('div', { class: 'small' }, h('b', { text: g.state === 'on' ? '🛡 守护中' : g.state === 'settle' ? '🛡 马上开始守护' : g.state === 'off' ? '登录守护已关闭' : '登录守护：还没授权设备' }),
         ' ' + (g.state === 'idle' ? '把你自己的设备点「授权」，其他没授权的会被自动踢掉（每 5 分钟检查一次）。' :
           g.state === 'settle' ? '刚改过授权，3 分钟后开始踢没授权的设备，趁现在把要留的都授权好。' :
           g.state === 'on' ? '没授权的设备每 5 分钟检查一次，自动踢掉。' : '在页面右上角「登录守护」里打开。')),
-      openBtn);
+      h('div', { class: 'gpt-guard-btns' }, openBtn, limitBtn(false)));
     setKids(box, head,
       h('div', { class: 'small ' + (odd ? 'neg' : 'muted'), text: list.length + ' 个登录会话' + (usual ? '，大多在 ' + usual : '') + (odd ? '；有 ' + odd + ' 个在别的地方' : '') }),
       list.map(d => {

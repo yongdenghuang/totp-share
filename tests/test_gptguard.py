@@ -132,3 +132,25 @@ def test_plus_accounts_are_only_watched(ctx, monkeypatch):
     assert len(fake.devices[10]) == 3
     # 手动退出 Plus 账号的设备还是可以
     assert call(a, "post", f"{API}/accounts/10/sessions/revoke", json={"session_id": "p2"}).get_json()["guard"]["state"] == "watch"
+
+
+def test_pro_account_can_be_set_free(ctx, monkeypatch):
+    fake = setup(ctx, monkeypatch)
+    monkeypatch.setattr(gptguard, "SETTLE", 0)
+    a = ctx.admin()
+    call(a, "post", f"{API}/accounts/7/guard/allow", json={"session_id": "mine", "allow": True})
+    r = call(a, "post", f"{API}/accounts/7/guard/limit", json={"limit": False}).get_json()
+    assert r["guard"]["state"] == "free" and r["guard"]["unauth"] == 0
+    assert call(a, "post", f"{API}/accounts/7/guard/allow", json={"session_id": "other1", "allow": True}).status_code == 400
+    assert call(a, "post", f"{API}/accounts/7/guard/open", json={"minutes": 10}).status_code == 400
+    assert call(a, "post", f"{API}/accounts/10/guard/limit", json={"limit": True}).status_code == 400
+    with ctx.app.app_context():
+        gptguard.run_once()
+    assert fake.revoked == []                      # 不限制：不踢
+    assert call(a, "get", f"{API}/sessions/summary").get_json()["counts"]["7"]["guard"] == "free"
+    # 恢复限制：授权记录还在，按原来的授权踢
+    r = call(a, "post", f"{API}/accounts/7/guard/limit", json={"limit": True}).get_json()
+    assert r["guard"]["state"] == "on" and r["guard"]["devices"]["mine"] == "allow"
+    with ctx.app.app_context():
+        gptguard.run_once()
+    assert sorted(fake.revoked) == [(7, "other1"), (7, "other2")]

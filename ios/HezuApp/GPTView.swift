@@ -266,7 +266,7 @@ struct GPTRow: View {
                 if let d = store.devices[String(a.int("id"))] {
                     if !d.str("error").isEmpty { Tag(text: "设备 ?", color: .gray) }
                     else if ["on", "settle"].contains(d.str("guard")) { Tag(text: "🛡 \(d.int("n")) 台设备" + (d.int("unauth") > 0 ? " · \(d.int("unauth")) 个未授权" : ""), color: d.int("unauth") > 0 ? .bad : .good) }
-                    else { Tag(text: "\(d.int("n")) 台设备" + (d.int("odd") > 0 ? " · \(d.int("odd")) 个异地" : "") + (d.str("guard") == "watch" ? "" : " · 未设授权"), color: d.int("odd") > 0 ? .bad : .gray) }
+                    else { Tag(text: "\(d.int("n")) 台设备" + (d.int("odd") > 0 ? " · \(d.int("odd")) 个异地" : "") + (d.str("guard") == "watch" ? "" : d.str("guard") == "free" ? " · 不限制" : " · 未设授权"), color: d.int("odd") > 0 ? .bad : .gray) }
                 }
                 ResetTag(r: a.dict("resets"))
                 Spacer()
@@ -400,8 +400,16 @@ struct GPTDetail: View {
                     let state = guardInfo.str("state")
                     let guarding = state == "on" || state == "settle"
                     let openLeft = max(0, (guardInfo.int("openUntil") - Int(Date().timeIntervalSince1970) + 59) / 60)
-                    let watch = state == "watch"
-                    if watch {
+                    let free = state == "free"
+                    let watch = state == "watch" || free
+                    if free {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Label("不限制：这个 Pro 号不限制登录设备，只看数量，不会自动踢", systemImage: "eye").font(.caption).foregroundStyle(.secondary)
+                            Button("恢复限制") {
+                                act("limit") { apply(try await api.post("/api/app/gpt/accounts/\(id)/guard/limit", ["limit": true])); toast.show("已恢复限制，3 分钟后开始守护") }
+                            }.buttonStyle(.bordered).controlSize(.small)
+                        }
+                    } else if watch {
                         Label("只监测：Plus 账号只看登录设备数量，不用授权，也不会自动踢", systemImage: "eye").font(.caption).foregroundStyle(.secondary)
                     } else {
                     VStack(alignment: .leading, spacing: 6) {
@@ -413,6 +421,9 @@ struct GPTDetail: View {
                             .font(.caption).foregroundStyle(state == "on" ? Color.good : .secondary)
                         Button(openLeft > 0 ? "结束放行（还剩 \(openLeft) 分钟）" : "允许新设备登录 10 分钟") {
                             act("open") { apply(try await api.post("/api/app/gpt/accounts/\(id)/guard/open", ["minutes": openLeft > 0 ? 0 : 10])); if openLeft == 0 { toast.show("10 分钟内新登录的设备会自动授权") } }
+                        }.buttonStyle(.bordered).controlSize(.small)
+                        Button("不限制这个号") {
+                            act("limit") { apply(try await api.post("/api/app/gpt/accounts/\(id)/guard/limit", ["limit": false])); toast.show("这个号不再限制登录设备") }
                         }.buttonStyle(.bordered).controlSize(.small)
                     }
                     }

@@ -101,5 +101,7 @@ dialog.dlg.gpt-detail { width: min(780px, calc(100vw - 24px)); }
 .gpt-guard { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 8px 10px; border-radius: 10px; background: var(--hover); }
 .gpt-guard > .small { flex: 1; min-width: 200px; }
 .gpt-guard > .btn { flex: none; width: auto; }
+.gpt-guard-btns { display: flex; gap: 6px; flex-wrap: wrap; }
+.gpt-guard-btns > .btn { width: auto; }
 .gpt-guard.on { background: color-mix(in srgb, var(--good) 10%, transparent); }
 @media (max-width: 600px) { .gpt-dev { flex-wrap: wrap; } .gpt-dev .r { text-align: left; } }

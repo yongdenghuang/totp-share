@@ -6,6 +6,7 @@ ChatGPT 给的设备信息很粗（十几个会话都是「Windows 10 · 网页 
 
 规则：
 - 只守护 Pro 账号；Plus 账号只监测设备数量，不授权、不踢。
+- Pro 账号也可以单独设成「不限制」（free），跟 Plus 一样只看数量；授权记录留着，恢复限制后接着用。
 - sub2api 自己正在用的会话（is_current_device）永远放行，sub2api 也会拒绝退出它。
 - 一个账号还没标记任何授权设备时不踢（避免刚上线就把所有人踢光），页面上会提示。
 - 刚改过授权的账号等 3 分钟再踢，留时间把几台设备都标完。
@@ -107,6 +108,10 @@ def view(g, aid, data, now=None, plan="pro"):
         return {"state": "watch", "note": "Plus 账号只监测设备数量，不会踢", "unauth": 0, "openUntil": 0, "settleUntil": 0,
                 "devices": {d.get("session_id") or "": "current" if d.get("is_current_device") else "watch" for d in devices}}
     a = g["accounts"].get(str(aid)) or {}
+    if a.get("free"):
+        devices = (data or {}).get("devices") or []
+        return {"state": "free", "note": "这个号不限制登录设备，只看数量", "unauth": 0, "openUntil": 0, "settleUntil": 0,
+                "devices": {d.get("session_id") or "": "current" if d.get("is_current_device") else "watch" for d in devices}}
     allow = set(a.get("allow") or [])
     devices = (data or {}).get("devices") or []
     marked = [d for d in devices if d.get("session_id") in allow]
@@ -137,6 +142,8 @@ def plan(g, aid, data, now=None, acct_plan="pro"):
     if not guarded(acct_plan):
         return [], []
     a = g["accounts"].get(str(aid)) or {}
+    if a.get("free"):
+        return [], []
     allow = set(a.get("allow") or [])
     devices = (data or {}).get("devices") or []
     grant = [d["session_id"] for d in devices if d.get("session_id") and d["session_id"] not in allow
@@ -192,8 +199,9 @@ def _run():
             grant, kick = plan(g, aid, sess, acct_plan=plan_of(ac))
             a = acct(g, aid)
             present = {d.get("session_id") for d in sess.get("devices") or []}
-            # 已经退出的会话不用再记着；放行窗口里新登录的自动加入授权
-            a["allow"] = [s for s in a["allow"] if s in present] + [s for s in grant if s not in a["allow"]]
+            # 已经退出的会话不用再记着；放行窗口里新登录的自动加入授权（不限制的号授权记录原样留着）
+            if not a.get("free"):
+                a["allow"] = [s for s in a["allow"] if s in present] + [s for s in grant if s not in a["allow"]]
             for s in grant:
                 d = next((x for x in sess["devices"] if x.get("session_id") == s), {})
                 g["log"].insert(0, {"t": int(time.time()), "aid": aid, "name": name, "act": "allow", "who": _who(d)})
@@ -300,6 +308,8 @@ def install(core):
         on = bool(d.get("allow"))
         if not guarded(plans().get(aid, "")):
             return jsonify(ok=False, error="Plus 账号只监测设备数量，不用授权"), 400
+        if (load()["accounts"].get(str(aid)) or {}).get("free"):
+            return jsonify(ok=False, error="这个号设成了不限制，先恢复限制再授权"), 400
 
         def fn(g):
             a = acct(g, aid)
@@ -308,6 +318,26 @@ def install(core):
             if not on:
                 a["allow"] = [s for s in a["allow"] if s != sid]
             a["changedAt"] = int(time.time())
+        g = update(fn)
+        data = gptlink.sessions_cached(aid, lambda: gptlink.call("GET", f"/api/v1/admin/openai/accounts/{aid}/sessions", timeout=60))
+        return jsonify(ok=True, sessions=data, guard=view(g, aid, data, plan=plans().get(aid, "")))
+
+    @app.route(P + "accounts/<int:aid>/guard/limit", methods=["POST"])
+    @lim
+    @login_required
+    def gpt_guard_limit(aid):
+        """这个 Pro 号要不要限制登录设备。不限制 = 只看数量、不踢；恢复限制时等 3 分钟再踢。"""
+        on = bool(body().get("limit"))
+        if not guarded(plans().get(aid, "")):
+            return jsonify(ok=False, error="Plus 账号本来就只监测设备数量"), 400
+
+        def fn(g):
+            a = acct(g, aid)
+            if on:
+                a.pop("free", None)
+                a["changedAt"] = int(time.time())
+            else:
+                a["free"] = True
         g = update(fn)
         data = gptlink.sessions_cached(aid, lambda: gptlink.call("GET", f"/api/v1/admin/openai/accounts/{aid}/sessions", timeout=60))
         return jsonify(ok=True, sessions=data, guard=view(g, aid, data, plan=plans().get(aid, "")))
@@ -324,6 +354,8 @@ def install(core):
         now = int(time.time())
         if not guarded(plans().get(aid, "")):
             return jsonify(ok=False, error="Plus 账号只监测设备数量，不用放行"), 400
+        if (load()["accounts"].get(str(aid)) or {}).get("free"):
+            return jsonify(ok=False, error="这个号设成了不限制，不用放行"), 400
 
         def fn(g):
             a = acct(g, aid)
