@@ -122,6 +122,7 @@ final class CodesStore: ObservableObject {
 
 struct CodesView: View {
     @EnvironmentObject var api: API
+    @EnvironmentObject var ledger: LedgerStore
     @EnvironmentObject var store: CodesStore
     @EnvironmentObject var toast: Toast
     @State private var query = ""
@@ -165,7 +166,7 @@ struct CodesView: View {
                 ToolbarItem(placement: .navigationBarLeading) { CountdownRing(left: left, period: store.period) }
             }
         }
-        .navigationTitle("验证码")
+        .navigationTitle(ledger.navName("codes") ?? "账号验证码")
         .searchable(text: $query, prompt: "搜索账号、分组或子分组")
         .refreshable { await store.load() }
         .toolbar { ToolbarItem(placement: .primaryAction) { Button { adding = true } label: { Image(systemName: "plus") } } }

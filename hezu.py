@@ -156,10 +156,14 @@ def context():
 
 # 左侧导航：四个大分类，名字可以改，小项可以拖到任意分类、调整顺序。存在 settings 表（nav_order）：
 # {"sections": [分类], "items": {分类: [小项 id]}, "labels": {分类: 自定义名字}}。
-# 小项有两种：固定的页面（支付卡、VPS…）和账本里的表（id 是表的 id）。没放到任何分类里的，固定页面回到默认分类，
-# 表进「账号」并按账本里 sheets 的顺序。验证码各页、账本页、密码本页共用。
-NAV_SECTIONS = [("accounts", "账号"), ("backend", "后台"), ("backup", "备份"), ("totp", "验证码")]
-NAV_ITEMS = {"accounts": [], "backend": ["cards", "vps", "gpt"], "backup": ["vault", "notes"], "totp": ["dashboard", "logs", "settings"]}
+# 小项有两种：固定的页面（银行卡、VPS 主机…）和账本里的表（id 是表的 id）。没放到任何分类里的，固定页面回到默认分类，
+# 表进「收费表」并按账本里 sheets 的顺序。验证码各页、账本页、密码本页共用。
+# 访问记录、设置不在分类里，固定放在左栏最下面（和汇率计算器、退出登录一起）。
+# 分类的 id 是历史原因留下的（accounts / totp / backend / backup），和现在的名字不对应。
+NAV_SECTIONS = [("accounts", "收费表"), ("totp", "账号"), ("backend", "资产"), ("backup", "工具")]
+NAV_ITEMS = {"accounts": [], "totp": ["dashboard", "gpt", "vault"], "backend": ["cards", "vps"], "backup": ["notes"]}
+# 固定页面的默认名字（页面标题也用它；在左栏改过名字的用改过的）
+NAV_TEXT = {"cards": "银行卡", "vps": "VPS 主机", "gpt": "GPT 账号", "vault": "密码本", "notes": "备忘录", "dashboard": "账号验证码"}
 NAV_LABEL_MAX = 20
 # 每个板块的颜色（左栏的板块名、图标、选中时的底色都用它），可以自己换
 NAV_COLORS = ["purple", "blue", "teal", "amber", "pink", "green", "red", "gray"]
@@ -297,15 +301,13 @@ def shell_nav():
                "count": len(rows.get(s["id"]) or [])}
               for s in state.get("sheets", []) if isinstance(s, dict) and s.get("id")]
     items = {
-        "cards": {"text": "支付卡", "href": ledger + "#cards", "icon": "card", "count": len(state.get("cards") or [])},
-        "vps": {"text": "VPS", "href": ledger + "#vps", "icon": "server", "count": len(state.get("vps") or [])},
-        "gpt": {"text": "GPT 账号", "href": url_for("gpt_page"), "icon": "brain", "on": ["gpt_page"]},
-        "vault": {"text": "密码本", "href": url_for("vault_page"), "icon": "lock", "count": vc["items"], "on": ["vault_page"]},
-        "notes": {"text": "备忘录", "href": url_for("notes_page"), "icon": "note", "count": vc["notes"], "on": ["notes_page"]},
-        "dashboard": {"text": "验证码账号", "href": url_for("dashboard"), "icon": "key", "count": accounts,
+        "cards": {"text": NAV_TEXT["cards"], "href": ledger + "#cards", "icon": "card", "count": len(state.get("cards") or [])},
+        "vps": {"text": NAV_TEXT["vps"], "href": ledger + "#vps", "icon": "server", "count": len(state.get("vps") or [])},
+        "gpt": {"text": NAV_TEXT["gpt"], "href": url_for("gpt_page"), "icon": "brain", "on": ["gpt_page"]},
+        "vault": {"text": NAV_TEXT["vault"], "href": url_for("vault_page"), "icon": "lock", "count": vc["items"], "on": ["vault_page"]},
+        "notes": {"text": NAV_TEXT["notes"], "href": url_for("notes_page"), "icon": "note", "count": vc["notes"], "on": ["notes_page"]},
+        "dashboard": {"text": NAV_TEXT["dashboard"], "href": url_for("dashboard"), "icon": "key", "count": accounts,
                       "on": ["dashboard", "account_new", "account_edit", "groups_page"]},
-        "logs": {"text": "访问记录", "href": url_for("access_logs"), "icon": "list", "on": ["access_logs"]},
-        "settings": {"text": "设置", "href": url_for("settings"), "icon": "gear", "on": ["settings"]},
     }
     by_id = {x["id"]: x for x in sheets}
     order = nav_order(list(by_id))
@@ -316,6 +318,14 @@ def shell_nav():
         sections.append({"id": sec, "label": order["labels"][sec], "items": its, "newSheet": sec == "accounts",
                          "collapsed": sec in order["collapsed"], "color": order["colors"][sec]})
     return {"sections": sections}
+
+
+def nav_name(item):
+    """固定页面的名字（页面标题用，和左栏一致）：改过名字的用改过的"""
+    try:
+        return nav_order([])["names"].get(item) or NAV_TEXT.get(item, item)
+    except Exception:
+        return NAV_TEXT.get(item, item)
 
 
 def static_url(filename):
@@ -399,7 +409,7 @@ def install(core):
     def shell_helpers():
         # 用 context_processor 而不是直接改 jinja_env：后者会过早创建模板环境，
         # dev/run.py 里之后才设置的 TEMPLATES_AUTO_RELOAD 就不生效了
-        return {"hz_nav": shell_nav, "hz_static": static_url}
+        return {"hz_nav": shell_nav, "hz_static": static_url, "hz_name": nav_name}
 
     api_limit = limiter.limit("240 per minute")   # 账本边改边自动保存，不能用全站默认的每小时 300 次
 

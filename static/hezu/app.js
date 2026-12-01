@@ -1964,18 +1964,31 @@
         h('div', { style: 'min-width:0' }, h('div', { class: 't', text: x.title }), h('div', { class: 'm' }, h('span', { class: 'kind', style: '--k:' + x.color, text: x.kind }), x.meta)), h('span', { class: 'cost num muted', text: x.cost }), x.action))
         : h('div', { class: 'empty', text: '近期没有要续费的。' }));
   }
+  let showIdleRows = false;   // 总览利润表里「这个月没有收支」的表要不要显示
   function homeView() {
     const parts = breakdown(view.month), total = zero();
     const M = S.months[view.month], live = view.month === latestMonth() && !M.archived;
     const moneyTd = v => h('td', { class: 'calc r', text: money(v) });
     const line = (first, n, s, cls) => h('tr', { class: cls || '' }, h('td', { class: 'calc' }, first), h('td', { class: 'calc r', text: String(n) }), h('td', { class: 'calc r', text: plain(s.heads) }),
       moneyTd(s.income), moneyTd(s.cost), h('td', { class: 'calc r' }, profitPill(s.profit)));
-    const rowsEl = []; let allRows = 0;
+    const rowsEl = [], idle = []; let allRows = 0;
+    // 「只存账号」的表不算钱，不进利润表；这个月没有收支的表收起来，点一下才显示
     for (const sh of S.sheets) {
+      if (sh.mode === 'accounts') continue;
       const mine = parts.filter(p => p.sheet === sh.id), sub = zero(); let n = 0;
-      mine.forEach(p => { addStats(sub, p.st); n += p.rows; if (sh.grouped) rowsEl.push(line(tagOrText(p), p.rows, p.st)); });
-      rowsEl.push(line(h('b', { text: sh.grouped ? sh.name + ' 小计' : sh.name }), n, sub, sh.grouped ? 'total' : ''));
+      mine.forEach(p => { addStats(sub, p.st); n += p.rows; });
       addStats(total, sub); allRows += n;
+      const quiet = !sub.income && !sub.cost && !sub.heads;
+      const out = quiet && !showIdleRows ? idle : rowsEl;
+      if (sh.grouped) mine.forEach(p => out.push(line(tagOrText(p), p.rows, p.st)));
+      out.push(line(h('b', { text: sh.grouped ? sh.name + ' 小计' : sh.name }), n, sub, sh.grouped ? 'total' : ''));
+      if (out === idle) idle.names = (idle.names || []).concat(sh.name);
+    }
+    if (idle.names) rowsEl.push(h('tr', { class: 'idle-rows' }, h('td', { class: 'calc faint', colspan: '6' },
+      '另有 ' + idle.names.length + ' 类这个月没有收支：' + idle.names.join('、') + ' ',
+      h('button', { class: 'btn ghost small', type: 'button', text: '显示', onclick: () => { showIdleRows = true; render(); } }))));
+    else if (showIdleRows && S.sheets.some(sh => sh.mode !== 'accounts')) {
+      rowsEl.push(h('tr', { class: 'idle-rows' }, h('td', { class: 'calc', colspan: '6' }, h('button', { class: 'btn ghost small', type: 'button', text: '收起没有收支的', onclick: () => { showIdleRows = false; render(); } }))));
     }
     rowsEl.push(line(h('b', { text: '全部合计' }), allRows, total, 'total'));
 
@@ -2292,17 +2305,21 @@
     e.preventDefault();
     sh.name = e.detail.name; touch(); render();
   });
+  // 固定页面的默认名字（和 hezu.py 的 NAV_TEXT 一样）；页面标题跟着左栏里改过的名字
+  const NAV_TEXT = { cards: '银行卡', vps: 'VPS 主机', gpt: 'GPT 账号', vault: '密码本', notes: '备忘录', dashboard: '账号验证码' };
+  const navName = id => ((NAV.names || {})[id]) || NAV_TEXT[id];
   // 左侧导航的四个大分类，按 NAV 里存的顺序和名字画；小项可以在分类之间拖。和服务器画的 templates/_shell.html 保持一致（hezu.py 的 _resolve）
   function navSections(nav, link, M) {
     const drag = el => { el.draggable = true; el.title = '拖动可以调整顺序，也能拖到别的分类'; return el; };
     const items = {
-      cards: () => nav('cards', '支付卡', 'card', S.cards.length), vps: () => nav('vps', 'VPS', 'server', S.vps.length),
-      gpt: () => link('/admin/gpt', 'GPT 账号', 'brain'),
-      vault: () => link('/admin/vault', '密码本', 'lock', VC.items), notes: () => link('/admin/notes', '备忘录', 'note', VC.notes),
-      dashboard: () => link('/admin/dashboard', '验证码账号', 'key', A.length), logs: () => link('/admin/logs', '访问记录', 'list'), settings: () => link('/admin/settings', '设置', 'gear'),
+      cards: () => nav('cards', NAV_TEXT.cards, 'card', S.cards.length), vps: () => nav('vps', NAV_TEXT.vps, 'server', S.vps.length),
+      gpt: () => link('/admin/gpt', NAV_TEXT.gpt, 'brain'),
+      vault: () => link('/admin/vault', NAV_TEXT.vault, 'lock', VC.items), notes: () => link('/admin/notes', NAV_TEXT.notes, 'note', VC.notes),
+      dashboard: () => link('/admin/dashboard', NAV_TEXT.dashboard, 'key', A.length),
     };
-    const defaults = { accounts: [], backend: ['cards', 'vps', 'gpt'], backup: ['vault', 'notes'], totp: ['dashboard', 'logs', 'settings'] };
-    const labels = { accounts: '账号', backend: '后台', backup: '备份', totp: '验证码' };
+    // 和 hezu.py 的 NAV_SECTIONS / NAV_ITEMS 一样（访问记录、设置固定在左栏最下面）
+    const defaults = { accounts: [], totp: ['dashboard', 'gpt', 'vault'], backend: ['cards', 'vps'], backup: ['notes'] };
+    const labels = { accounts: '收费表', totp: '账号', backend: '资产', backup: '工具' };
     const secs = (NAV.sections || []).filter(k => labels[k]);
     Object.keys(labels).forEach(k => { if (!secs.includes(k)) secs.push(k); });
     const sheetById = new Map(S.sheets.map(s => [s.id, s])), used = new Set(), place = {};
@@ -2346,6 +2363,7 @@
       nav('home', '总览', 'grid'),
       navSections(nav, link, M),
       h('div', { class: 'side-foot' }, statusEl,
+        link('/admin/logs', '访问记录', 'list'), link('/admin/settings', '设置', 'gear'),
         h('button', { class: 'nav', type: 'button', 'data-fx-toggle': '1', title: '汇率计算器' }, icon('fx'), h('span', { text: '汇率计算器' })),
         h('button', { class: 'nav', type: 'button', onclick: e => menu(e.currentTarget, [
           { text: '导入 Excel…', run: () => isEditable() ? pickImport() : alertBox('当前月份已归档。请先切到进行中的月份，或解锁后再导入。') },
@@ -2357,7 +2375,7 @@
           '-',
           { text: '退出登录', run: logout },
         ]) }, icon('more'), h('span', { text: '更多' }))));
-    const title = view.tab === 'home' ? '总览' : view.tab === 'cards' ? '支付卡' : view.tab === 'vps' ? 'VPS' : sheet.name;
+    const title = view.tab === 'home' ? '总览' : view.tab === 'cards' || view.tab === 'vps' ? navName(view.tab) : sheet.name;
     const top = h('div', { class: 'top' }, h('h1', { text: title }), h('span', { class: 'top-status save-status' + (lastStatus.err ? ' err' : /^已保存/.test(lastStatus.text) ? ' ok' : ''), text: lastStatus.text }), h('span', { class: 'spacer' }));
     if (monthBound) {
       add(top, [

@@ -161,13 +161,14 @@ def test_sidebar_order_is_saved_and_shared(ctx):
         html = call(c, "get", path).get_data(as_text=True)
         return html.split('class="side"', 1)[1].split("</nav>", 1)[0]
 
-    r = call(c, "post", f"{api}/nav-order", json={"sections": ["backup", "totp"], "items": {"backup": ["notes"], "totp": ["settings", "bogus"]}})
+    r = call(c, "post", f"{api}/nav-order", json={"sections": ["backup", "totp"], "items": {"backup": ["vault"], "totp": ["gpt", "bogus", "settings"]}})
     order = r.get_json()["navOrder"]
     assert order["sections"] == ["backup", "totp", "accounts", "backend"]
-    assert order["items"]["backup"] == ["notes", "vault"] and order["items"]["totp"] == ["settings", "dashboard", "logs"]
+    # 访问记录、设置不在分类里（固定在左栏最下面），存进来也会被丢掉
+    assert order["items"]["backup"] == ["vault", "notes"] and order["items"]["totp"] == ["gpt", "dashboard"]
     s = side("/admin/vault")
     assert s.index('data-sec="backup"') < s.index('data-sec="totp"') < s.index('data-sec="accounts"')
-    assert s.index('data-item="notes"') < s.index('data-item="vault"')
+    assert s.index('data-item="vault"') < s.index('data-item="notes"')
     assert call(c, "get", f"{api}/context").get_json()["navOrder"] == order      # 账本页也按这个顺序画
     # 拖动「账号」里的表：直接改账本里表的顺序
     call(c, "put", f"{api}/state", json={"rev": 0, "state": {"sheets": [{"id": "a", "name": "A"}, {"id": "b", "name": "B"}, {"id": "c", "name": "C"}], "months": {}, "vps": []}})
@@ -190,10 +191,10 @@ def test_sidebar_cross_section_and_rename(ctx):
 
     call(c, "put", f"{api}/state", json={"rev": 0, "state": {"sheets": [{"id": "a", "name": "A"}, {"id": "b", "name": "B"}], "months": {}, "vps": []}})
     # 表 b 拖到「验证码」，支付卡拖到「账号」；只传了这两个分类，旧位置自动拿掉
-    r = call(c, "post", f"{api}/nav-order", json={"items": {"totp": ["dashboard", "b", "logs", "settings"], "accounts": ["a", "cards"]}})
+    r = call(c, "post", f"{api}/nav-order", json={"items": {"totp": ["dashboard", "b", "gpt", "vault"], "accounts": ["a", "cards"]}})
     o = r.get_json()["navOrder"]
-    assert o["items"]["totp"] == ["dashboard", "b", "logs", "settings"]
-    assert o["items"]["accounts"] == ["a", "cards"] and o["items"]["backend"] == ["vps", "gpt"]
+    assert o["items"]["totp"] == ["dashboard", "b", "gpt", "vault"]
+    assert o["items"]["accounts"] == ["a", "cards"] and o["items"]["backend"] == ["vps"]
     s = side("/admin/dashboard")
     assert 'data-item="b"' in sec(s, "totp") and 'data-item="cards"' in sec(s, "accounts")
     assert 'data-item="cards"' not in sec(s, "backend")
@@ -201,15 +202,15 @@ def test_sidebar_cross_section_and_rename(ctx):
     o = call(c, "post", f"{api}/nav-order", json={"labels": {"backend": "  我的 后台 ", "totp": "x" * 50, "bogus": "y"}}).get_json()["navOrder"]
     assert o["labels"]["backend"] == "我的 后台" and o["labels"]["totp"] == "x" * 20 and "bogus" not in o["labels"]
     assert "我的 后台" in side("/admin/vault")
-    assert o["items"]["totp"] == ["dashboard", "b", "logs", "settings"]          # 改名不影响位置
+    assert o["items"]["totp"] == ["dashboard", "b", "gpt", "vault"]          # 改名不影响位置
     o = call(c, "post", f"{api}/nav-order", json={"labels": {"backend": ""}}).get_json()["navOrder"]
-    assert o["labels"]["backend"] == "后台"
+    assert o["labels"]["backend"] == "资产"
     assert call(c, "get", f"{api}/context").get_json()["navOrder"] == o
     # 表删掉以后不再出现，新表进「账号」
     st = call(c, "get", f"{api}/state").get_json()
     call(c, "put", f"{api}/state", json={"rev": st["rev"], "state": {"sheets": [{"id": "a", "name": "A"}, {"id": "n", "name": "N"}], "months": {}, "vps": []}})
     o = call(c, "get", f"{api}/context").get_json()["navOrder"]
-    assert o["items"]["totp"] == ["dashboard", "logs", "settings"] and o["items"]["accounts"] == ["a", "cards", "n"]
+    assert o["items"]["totp"] == ["dashboard", "gpt", "vault"] and o["items"]["accounts"] == ["a", "cards", "n"]
 
 
 def test_sidebar_item_rename(ctx):
@@ -219,7 +220,7 @@ def test_sidebar_item_rename(ctx):
     o = call(c, "post", f"{api}/nav-order", json={"names": {"vps": " 我的  服务器 ", "gpt": "x" * 50, "a": "不能这样改表", "bogus": "y"}}).get_json()["navOrder"]
     assert o["names"] == {"vps": "我的 服务器", "gpt": "x" * 20}
     html = call(c, "get", "/admin/vault").get_data(as_text=True)
-    assert 'data-default="VPS">我的 服务器<' in html
+    assert 'data-default="VPS 主机">我的 服务器<' in html
     o = call(c, "post", f"{api}/nav-order", json={"names": {"vps": ""}}).get_json()["navOrder"]
     assert o["names"] == {"gpt": "x" * 20}
     # 表的名字：直接改账本

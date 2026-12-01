@@ -308,6 +308,10 @@ struct MoreView: View {
                     .textCase(nil)
                 }
             }
+            Section {
+                NavigationLink { ModuleView(id: "logs") } label: { Label("访问记录", systemImage: "list.bullet.rectangle") }
+                NavigationLink { ModuleView(id: "settings") } label: { Label("设置", systemImage: "gearshape") }
+            }
             Section("管理") {
                 NavigationLink { SheetsManager() } label: { Label("表设置（新建、改名、排序）", systemImage: "tablecells") }
                 NavigationLink { LedgerDataView() } label: { Label("导入导出、备份、历史版本", systemImage: "arrow.up.arrow.down.square") }

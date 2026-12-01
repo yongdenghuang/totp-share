@@ -83,6 +83,15 @@ body.hz .btn-outline-primary { --bs-btn-color: var(--accent); --bs-btn-border-co
   --bs-btn-active-color: var(--on-accent); --bs-btn-active-bg: var(--accent); --bs-btn-active-border-color: var(--accent); --bs-btn-focus-shadow-rgb: 79, 70, 229; }
 body.hz .btn-outline-secondary, body.hz .btn-light { --bs-btn-color: var(--text); --bs-btn-bg: var(--panel); --bs-btn-border-color: var(--line2); --bs-btn-hover-color: var(--text); --bs-btn-hover-bg: var(--hover); --bs-btn-hover-border-color: var(--text3);
   --bs-btn-active-color: var(--text); --bs-btn-active-bg: var(--hover); --bs-btn-active-border-color: var(--text3); }
+/* 其余彩色描边按钮（绿、黄、青）统一成和合租账本页一样的白底灰边；删除类只把字变红，减少满屏的颜色 */
+body.hz .btn-outline-success, body.hz .btn-outline-warning, body.hz .btn-outline-info, body.hz .btn-outline-dark {
+  --bs-btn-color: var(--text); --bs-btn-bg: var(--panel); --bs-btn-border-color: var(--line2); --bs-btn-hover-color: var(--text); --bs-btn-hover-bg: var(--hover); --bs-btn-hover-border-color: var(--text3);
+  --bs-btn-active-color: var(--text); --bs-btn-active-bg: var(--hover); --bs-btn-active-border-color: var(--text3); }
+body.hz .btn-outline-danger { --bs-btn-color: var(--bad); --bs-btn-bg: var(--panel); --bs-btn-border-color: var(--line2); --bs-btn-hover-color: var(--bad); --bs-btn-hover-bg: var(--bad-bg); --bs-btn-hover-border-color: var(--bad);
+  --bs-btn-active-color: var(--bad); --bs-btn-active-bg: var(--bad-bg); --bs-btn-active-border-color: var(--bad); }
+body.hz .dropdown-menu { --bs-dropdown-link-color: var(--text); --bs-dropdown-link-hover-bg: var(--hover); --bs-dropdown-link-hover-color: var(--text); --bs-dropdown-link-active-bg: var(--accent); --bs-dropdown-divider-bg: var(--line); font-size: 14px; padding: 6px; }
+body.hz .dropdown-item { border-radius: 8px; }
+body.hz .dropdown-item.text-danger { color: var(--bad) !important; }
 body.hz .form-control, body.hz .form-select { border-radius: 9px; border-color: var(--line2); background-color: var(--panel); color: var(--text); font-size: 14px; }
 body.hz .form-control:focus, body.hz .form-select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-bg); }
 body.hz .form-check-input:checked { background-color: var(--accent); border-color: var(--accent); }

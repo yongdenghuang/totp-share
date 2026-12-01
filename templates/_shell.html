@@ -43,6 +43,8 @@
   {"prerender": [{"where": {"and": [{"selector_matches": ".side a.nav[href]"}, {"not": {"href_matches": "/t/*"}}]}, "eagerness": "moderate"}]}
   </script>
   <div class="side-foot">
+   <a class="nav{% if here == 'access_logs' %} on{% endif %}" href="{{ url_for('access_logs') }}">{{ icon('list') }}<span>访问记录</span></a>
+   <a class="nav{% if here == 'settings' %} on{% endif %}" href="{{ url_for('settings') }}">{{ icon('gear') }}<span>设置</span></a>
    <button class="nav" type="button" data-fx-toggle title="汇率计算器">{{ icon('fx') }}<span>汇率计算器</span></button>
    <form method="post" action="{{ url_for('logout') }}">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">

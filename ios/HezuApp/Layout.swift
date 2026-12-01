@@ -97,11 +97,11 @@ func moduleInfo(_ id: String, ledger: LedgerStore, codes: CodesStore, vault: Vau
 private func defaultModuleInfo(_ id: String, ledger: LedgerStore, codes: CodesStore, vault: VaultStore, notes: NotesStore, gpt: GPTStore) -> ModuleInfo {
     let purple = Color(red: 0.43, green: 0.36, blue: 0.96)
     switch id {
-    case "codes": return ModuleInfo(title: "验证码", sub: "\(codes.accounts.count) 个", icon: "key.horizontal.fill", color: Color(red: 0.05, green: 0.58, blue: 0.53))
+    case "codes": return ModuleInfo(title: "账号验证码", sub: "\(codes.accounts.count) 个", icon: "key.horizontal.fill", color: Color(red: 0.05, green: 0.58, blue: 0.53))
     case "vault": return ModuleInfo(title: "密码本", sub: "\(vault.items.count) 条", icon: "lock.fill", color: Color(red: 0.86, green: 0.36, blue: 0.19))
     case "notes": return ModuleInfo(title: "备忘录", sub: "\(notes.notes.count) 条", icon: "note.text", color: Color(red: 0.85, green: 0.6, blue: 0.1))
-    case "vps": return ModuleInfo(title: "VPS", sub: "\(ledger.vps.count) 台", icon: "server.rack", color: Color(red: 0.15, green: 0.45, blue: 0.85))
-    case "cards": return ModuleInfo(title: "支付卡", sub: "\(ledger.cards.count) 张", icon: "creditcard.fill", color: Color(red: 0.4, green: 0.42, blue: 0.47))
+    case "vps": return ModuleInfo(title: "VPS 主机", sub: "\(ledger.vps.count) 台", icon: "server.rack", color: Color(red: 0.15, green: 0.45, blue: 0.85))
+    case "cards": return ModuleInfo(title: "银行卡", sub: "\(ledger.cards.count) 张", icon: "creditcard.fill", color: Color(red: 0.4, green: 0.42, blue: 0.47))
     case "gpt": return ModuleInfo(title: "GPT 账号", sub: "\(gpt.accounts.count) 个", icon: "brain.head.profile", color: Color(red: 0.06, green: 0.64, blue: 0.5))
     case "logs": return ModuleInfo(title: "访问记录", sub: "", icon: "list.bullet.rectangle", color: Color(red: 0.35, green: 0.4, blue: 0.55))
     case "settings": return ModuleInfo(title: "设置", sub: "", icon: "gearshape.fill", color: Color(red: 0.45, green: 0.47, blue: 0.52))

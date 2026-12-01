@@ -2,7 +2,11 @@
 {% block title %}账号列表{% endblock %}
 {% block content %}
 <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
- <h4 class="mb-0">验证码账号</h4>
+ <div class="d-flex align-items-center gap-2">
+  <h4 class="mb-0">{{ hz_name('dashboard') }}</h4>
+  <button type="button" class="btn btn-sm btn-link text-muted px-1 text-decoration-none" data-bs-toggle="collapse" data-bs-target="#dashHelp" aria-expanded="false" aria-controls="dashHelp" title="怎么用">操作提示 ?</button>
+  <span id="saveStatus" class="small"></span>
+ </div>
  <div class="d-flex gap-2">
    <button type="button" class="btn btn-outline-secondary btn-sm" id="btnResetSort" title="取消当前排序，恢复拖拽保存的顺序">↺ 恢复默认顺序</button>
    <button type="button" class="btn btn-outline-primary btn-sm" id="btnImport" title="粘贴多行 账号----密码----密钥，一次导入">⇪ 批量导入</button>
@@ -28,10 +32,10 @@
 </div>
 {# 选中某个分组、并且里面有子分组时，这里出一排子分组筛选 #}
 <div class="d-flex flex-wrap align-items-center gap-1 mb-2 d-none" id="subChips"></div>
-<div class="small text-muted mb-3">
-  点验证码复制 ·「复制信息」一键复制账号、密码和验证码链接 · 拖分组标签调整顺序 · 点分组 / 子分组单元格直接改 · 拖 <span class="drag-handle-inline">⋮⋮</span> 排序 · 点表头按列排序
-  <span id="saveStatus" class="ms-2"></span>
-</div>
+<div class="collapse" id="dashHelp"><div class="small text-muted mb-2">
+  点验证码复制 ·「复制信息」一键复制账号、密码和验证码链接 · 拖分组标签调整顺序 · 点分组 / 子分组单元格直接改 · 拖 <span class="drag-handle-inline">⋮⋮</span> 排序 · 点表头按列排序 · 预览、访问记录、编辑、删除在每行的「更多」里
+</div></div>
+<div class="mb-2"></div>
 
 <div class="card">
  <div class="table-responsive"><table class="table table-hover mb-0 align-middle table-sortable" id="accountsTable">
@@ -101,13 +105,20 @@
              title="复制分组、账号、密码和验证码链接{% if not a.has_password %}（此账号还没保存密码）{% endif %}">复制信息</button>
      <button type="button" class="btn btn-sm btn-outline-success js-change-pw"
              title="生成新密码、查看当前密码">改密码</button>
-     <a class="btn btn-sm btn-outline-primary js-preview" href="/t/{{ a.url_token }}" target="_blank">预览</a>
-     <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('access_logs', account=a.id) }}">记录</a>
-     <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('account_edit', aid=a.id) }}">编辑</a>
-     <form method="post" action="{{ url_for('account_delete', aid=a.id) }}" class="d-inline js-delete-form">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-      <button class="btn btn-sm btn-outline-danger">删除</button>
-     </form>
+     {# 不常用的收进「更多」，每行只留两个常用按钮 #}
+     <div class="dropdown d-inline-block">
+      <button type="button" class="btn btn-sm btn-outline-secondary dropdown-toggle" data-bs-toggle="dropdown" data-bs-popper-config='{"strategy":"fixed"}' aria-expanded="false">更多</button>
+      <ul class="dropdown-menu dropdown-menu-end">
+       <li><a class="dropdown-item js-preview" href="/t/{{ a.url_token }}" target="_blank">预览分享页</a></li>
+       <li><a class="dropdown-item" href="{{ url_for('access_logs', account=a.id) }}">访问记录</a></li>
+       <li><a class="dropdown-item" href="{{ url_for('account_edit', aid=a.id) }}">编辑</a></li>
+       <li><hr class="dropdown-divider"></li>
+       <li><form method="post" action="{{ url_for('account_delete', aid=a.id) }}" class="js-delete-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button class="dropdown-item text-danger">删除</button>
+       </form></li>
+      </ul>
+     </div>
     </td>
    </tr>
   {% else %}<tr><td colspan="8" class="text-center text-muted py-5">还没有账号，点右上角"+ 添加账号"开始。</td></tr>

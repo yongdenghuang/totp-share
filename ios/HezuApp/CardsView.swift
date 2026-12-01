@@ -48,7 +48,7 @@ struct CardsView: View {
         .listStyle(.insetGrouped)
         .moduleBackground(Theme.cards)
         .tint(.primary)
-        .navigationTitle("支付卡")
+        .navigationTitle(ledger.navName("cards") ?? "银行卡")
         .refreshable { await ledger.load() }
         .toolbar { ToolbarItem(placement: .primaryAction) { Button { issuerForm = IssuerForm(id: "", name: "", country: country ?? "") } label: { Image(systemName: "plus") } } }
         .sheet(item: $issuerForm) { f in IssuerEditor(form: f) }

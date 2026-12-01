@@ -34,7 +34,7 @@ struct WideShell: View {
     @State private var renamingItem: String?                  // 正在改名的那一项（模块 id）
 
     /// 全部入口（「更多」固定在最下面）
-    private var allIDs: [String] { ["home"] + ledger.navSections.flatMap(\.items) }
+    private var allIDs: [String] { ["home"] + ledger.navSections.flatMap(\.items) + ["logs", "settings"] }
     private var pins: [String] { layout.pins.filter { allIDs.contains($0) } }
     /// 左栏分组：常用（自己选的快捷入口，只存在这台设备上）/ 首页 / 网页上的那几个板块（名字、顺序、
     /// 每个板块里有什么，都和网页左侧导航同步）/ 更多。放进常用的就不在下面重复出现
@@ -46,7 +46,8 @@ struct WideShell: View {
             // 折叠起来的板块只留当前打开的那一项
             return ("nav:" + s.id, s.label, ledger.navCollapsed.contains(s.id) ? ids.filter { $0 == selection } : ids)
         }
-        + [("more", "", ["more"])]
+        // 访问记录、设置和网页一样固定在最下面
+        + [("more", "", ["logs", "settings"].filter { !pins.contains($0) } + ["more"])]
     }
     private func navID(_ key: String) -> String? { key.hasPrefix("nav:") ? String(key.dropFirst(4)) : nil }
 

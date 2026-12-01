@@ -22,7 +22,7 @@ struct VPSView: View {
         }
         .listStyle(.insetGrouped)
         .moduleBackground(Theme.vps)
-        .navigationTitle("VPS")
+        .navigationTitle(ledger.navName("vps") ?? "VPS 主机")
         .refreshable { await ledger.load(); await komari.load() }
         .task {
             // 停在这一页时每 10 秒刷新一次监控数据

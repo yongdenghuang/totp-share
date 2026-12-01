@@ -351,16 +351,17 @@ extension LedgerStore {
 }
 
 // MARK: - 左栏板块（和网页左侧导航是同一份，存在服务器 nav_order 里）
-/// 网页上的小项 id：表的 id、cards、vps、gpt、vault、notes、dashboard、logs、settings。App 里对应的模块 id：
+/// 网页上的小项 id：表的 id、cards、vps、gpt、vault、notes、dashboard。App 里对应的模块 id：
 /// 表是 sheet:<id>，dashboard 是 codes，其余一样。规则和 hezu.py 的 _resolve 一样：
-/// 先按保存的位置放，剩下的固定页面回默认板块，剩下的表接在「账号」后面。
+/// 先按保存的位置放，剩下的固定页面回默认板块，剩下的表接在「收费表」后面。
+/// 访问记录（logs）、设置（settings）不在板块里，固定放在左栏最下面。
 struct NavSection: Identifiable, Equatable { let id: String; let label: String; let items: [String] }
 
 extension LedgerStore {
     static let navDefaults: [(id: String, label: String, items: [String])] = [
-        ("accounts", "账号", []), ("backend", "后台", ["cards", "vps", "gpt"]),
-        ("backup", "备份", ["vault", "notes"]), ("totp", "验证码", ["dashboard", "logs", "settings"])]
-    private static let fixedWeb: Set<String> = ["cards", "vps", "gpt", "vault", "notes", "dashboard", "logs", "settings"]
+        ("accounts", "收费表", []), ("totp", "账号", ["dashboard", "gpt", "vault"]),
+        ("backend", "资产", ["cards", "vps"]), ("backup", "工具", ["notes"])]
+    private static let fixedWeb: Set<String> = ["cards", "vps", "gpt", "vault", "notes", "dashboard"]
     static func appID(_ web: String) -> String { web == "dashboard" ? "codes" : fixedWeb.contains(web) ? web : "sheet:" + web }
     static func webID(_ app: String) -> String { app == "codes" ? "dashboard" : app.hasPrefix("sheet:") ? String(app.dropFirst(6)) : app }
 

@@ -296,9 +296,9 @@ def test_totp_pages_share_the_ledger_sidebar(ctx):
     state = sample_state()
     state["sheets"].append({"id": "s_<x>", "name": "油管 & 会员", "mode": "unit"})
     save(c, state, 0)
-    for path, active in (("/admin/dashboard", "验证码账号"), ("/admin/logs", "访问记录"),
-                         ("/admin/settings", "设置"), ("/admin/groups", "验证码账号"),
-                         ("/admin/accounts/new", "验证码账号")):
+    for path, active in (("/admin/dashboard", "账号验证码"), ("/admin/logs", "访问记录"),
+                         ("/admin/settings", "设置"), ("/admin/groups", "账号验证码"),
+                         ("/admin/accounts/new", "账号验证码")):
         html = call(c, "get", path).get_data(as_text=True)
         assert 'class="side"' in html and "hezu/shell.css" in html and "navbar" not in html
         assert "hezu/fx.js" in html and "data-fx-toggle" in html          # 每个页面都能打开汇率计算器
@@ -307,11 +307,12 @@ def test_totp_pages_share_the_ledger_sidebar(ctx):
         on = html.split('class="nav on"', 1)[1].split("</a>", 1)[0]
         assert active in on
         assert html.count('class="nav on"') == 1
-    # 导航里的数量来自账本：这个月 AI 合租 1 个账号、1 张卡、1 台 VPS、密码本 0 条、备忘录 0 条、2 个验证码账号
+    # 导航里的数量来自账本，按「收费表 / 账号 / 资产 / 工具」的顺序：AI 合租 1 个账号、另一张表 0、2 个验证码账号、
+    # 密码本 0 条、1 张卡、1 台 VPS、备忘录 0 条
     html = call(c, "get", "/admin/dashboard").get_data(as_text=True)
     side = html.split('class="side"', 1)[1].split("</nav>", 1)[0]
     counts = [x.split("<")[0] for x in side.split('class="count">')[1:]]
-    assert counts == ["1", "0", "1", "1", "0", "0", "2"]
+    assert counts == ["1", "0", "2", "0", "1", "1", "0"]
 
 
 def test_public_and_login_pages_have_no_sidebar(ctx):
