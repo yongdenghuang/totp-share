@@ -65,6 +65,22 @@ final class GPTStore: ObservableObject {
 
 func iqColor(_ label: String) -> Color { label == "正常" ? .good : label == "降智" ? .bad : .gray }
 
+/// 「降智 ×12」
+func iqText(_ iq: JSON) -> String {
+    iq.str("label") + (iq.str("label") == "降智" && iq.int("consecutiveFails") > 1 ? " ×\(iq.int("consecutiveFails"))" : "")
+}
+
+/// 调度状态：出错 / 已暂停调度 / 限流中 / 正常调度
+func schedState(_ a: JSON) -> (String, Color) {
+    if a.str("status") == "error" { return ("出错", .bad) }
+    if !a.bool("schedulable") { return ("已暂停调度", .warn) }
+    if !a.str("rateLimitResetAt").isEmpty, untilText(a.str("rateLimitResetAt")) != "已重置" { return ("限流中", .warn) }
+    return ("正常调度", .good)
+}
+
+/// 测试失败原因的中文说法（其他的原样显示）
+private let gptReasons = ["quota_exhausted": "额度用完", "answer_mismatch": "答案不对", "unknown_error": "出错", "rate_limited": "限流", "timeout": "超时"]
+
 /// ISO 时间 → 「3 小时 12 分后」
 func untilText(_ iso: String) -> String {
     let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -83,6 +99,151 @@ func shortTime(_ iso: String) -> String {
     return o.string(from: d)
 }
 
+// MARK: - 外观（和网页同一套）
+
+/// GPT 页的一行：白底小卡片、细边框，左边一条状态色条；tint 给一点点底色（降智的号）
+private struct GPTCard: ViewModifier {
+    let color: Color
+    var bar = true
+    var tint: Double = 0
+    @Environment(\.colorScheme) private var scheme
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        content.listRowBackground(
+            shape.fill(Color(.secondarySystemGroupedBackground))
+                .overlay(shape.fill(color.opacity(scheme == .dark ? tint * 1.8 : tint)))
+                .overlay(shape.strokeBorder(Color.primary.opacity(scheme == .dark ? 0.12 : 0.07), lineWidth: 0.8))
+                .overlay(alignment: .leading) {
+                    if bar { Capsule().fill(color).frame(width: 3.5).padding(.vertical, 14).padding(.leading, 5) }
+                }
+                .padding(.vertical, 4)
+        )
+        .listRowSeparator(.hidden)
+    }
+}
+
+extension View {
+    /// GPT 页的一行卡片：左边状态色条，tint 是底色深浅（0 = 不上色）
+    func gptCard(_ color: Color, bar: Bool = true, tint: Double = 0) -> some View { modifier(GPTCard(color: color, bar: bar, tint: tint)) }
+}
+
+/// 头像：账号名的第一个字母，颜色跟着智商状态
+struct GPTAvatar: View {
+    let name: String
+    var color: Color
+    var size: CGFloat = 38
+    var body: some View {
+        let ch = name.trimmingCharacters(in: .whitespaces).first.map { String($0).uppercased() } ?? "?"
+        let shape = RoundedRectangle(cornerRadius: size * 0.3, style: .continuous)
+        Text(ch)
+            .font(.system(size: size * 0.42, weight: .bold, design: .rounded))
+            .foregroundStyle(color)
+            .frame(width: size, height: size)
+            .background(color.opacity(0.14), in: shape)
+            .overlay(shape.strokeBorder(color.opacity(0.25), lineWidth: 0.8))
+            .accessibilityHidden(true)
+    }
+}
+
+/// 套餐小标签：PRO / PLUS
+struct PlanTag: View {
+    let plan: String
+    var body: some View {
+        Text(plan.uppercased()).font(.system(size: 10, weight: .bold)).tracking(0.4)
+            .padding(.horizontal, 6).padding(.vertical, 2)
+            .foregroundStyle(Color.brand)
+            .background(Color.brand.opacity(0.12), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+    }
+}
+
+/// 一个小圆点 + 文字（调度状态）
+struct StatusDot: View {
+    let state: (String, Color)
+    var body: some View {
+        HStack(spacing: 4) {
+            Circle().fill(state.1).frame(width: 6, height: 6)
+            Text(state.0).foregroundStyle(state.1 == .good ? Color.secondary : state.1)
+        }
+        .font(.caption.weight(state.1 == .bad ? .semibold : .regular))
+    }
+}
+
+/// 圆角方块里的图标（设备、守护状态）
+struct IconBadge: View {
+    let systemName: String
+    let color: Color
+    var size: CGFloat = 34
+    var body: some View {
+        Image(systemName: systemName)
+            .font(.system(size: size * 0.44, weight: .semibold))
+            .foregroundStyle(color)
+            .frame(width: size, height: size)
+            .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: size * 0.3, style: .continuous))
+            .accessibilityHidden(true)
+    }
+}
+
+/// 列表上的登录设备标签：守护中绿色、有没授权的红色、还没授权设备橙色虚线
+struct DeviceChip: View {
+    let d: JSON
+    var body: some View {
+        let s = look
+        Label { Text(s.text) } icon: { Image(systemName: s.icon).imageScale(.small) }
+            .labelStyle(.titleAndIcon)
+            .font(.caption.weight(.medium))
+            .foregroundStyle(s.color)
+            .padding(.horizontal, 8).padding(.vertical, 2.5)
+            .background(s.color.opacity(s.color == .secondary ? 0 : 0.1), in: Capsule())
+            .overlay(Capsule().strokeBorder(s.color.opacity(0.4), style: StrokeStyle(lineWidth: 0.8, dash: s.dashed ? [3, 2] : [])))
+    }
+
+    private var look: (icon: String, text: String, color: Color, dashed: Bool) {
+        if !d.str("error").isEmpty { return ("laptopcomputer", "设备 ?", .secondary, false) }
+        let n = d.int("n"), odd = d.int("odd"), where_ = odd > 0 ? " · \(odd) 个异地" : ""
+        switch d.str("guard") {
+        case "on", "settle":
+            let u = d.int("unauth")
+            return ("checkmark.shield", "\(n) 台设备" + (u > 0 ? " · \(u) 个未授权" : ""), u > 0 ? .bad : .good, false)
+        case "free": return ("shield.slash", "\(n) 台设备\(where_) · 不限制", odd > 0 ? .bad : .secondary, false)
+        case "watch": return ("laptopcomputer", "\(n) 台设备\(where_)", odd > 0 ? .bad : .secondary, false)
+        case "off": return ("shield.slash", "\(n) 台设备\(where_) · 守护已关", odd > 0 ? .bad : .secondary, false)
+        default: return ("shield", "\(n) 台设备\(where_) · 未设授权", odd > 0 ? .bad : .warn, true)
+        }
+    }
+}
+
+/// 一行放不下就换到下一行的排版（放小标签用）
+struct Flow: Layout {
+    var spacing: CGFloat = 6
+    var lineSpacing: CGFloat = 5
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxW = proposal.width ?? .infinity
+        var x: CGFloat = 0, y: CGFloat = 0, lineH: CGFloat = 0, widest: CGFloat = 0
+        for v in subviews {
+            let s = v.sizeThatFits(.unspecified)
+            if x > 0 && x + s.width > maxW { y += lineH + lineSpacing; x = 0; lineH = 0 }
+            x += s.width + spacing
+            lineH = max(lineH, s.height)
+            widest = max(widest, x - spacing)
+        }
+        return CGSize(width: min(widest, maxW), height: y + lineH)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX, y = bounds.minY, lineH: CGFloat = 0
+        for v in subviews {
+            let s = v.sizeThatFits(.unspecified)
+            if x > bounds.minX && x + s.width > bounds.maxX { y += lineH + lineSpacing; x = bounds.minX; lineH = 0 }
+            v.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(s))
+            x += s.width + spacing
+            lineH = max(lineH, s.height)
+        }
+    }
+}
+
+// MARK: - 列表页
+
 struct GPTView: View {
     @EnvironmentObject var api: API
     @EnvironmentObject var store: GPTStore
@@ -90,8 +251,9 @@ struct GPTView: View {
     @State private var adding = false
     @State private var showConfig = false
     @State private var filter = ""
-    @AppStorage("gpt.showPlus") private var showPlus = false
-    @Environment(\.scenePhase) private var phase   // 主要看 Pro 账号，Plus 默认收起来
+    @AppStorage("gpt.showPlus") private var showPlus = false   // 主要看 Pro 账号，Plus 默认收起来
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.horizontalSizeClass) private var hSize
     @State private var minutesText = ""
     @FocusState private var minutesFocused: Bool
 
@@ -122,19 +284,19 @@ struct GPTView: View {
 
     private var list: some View {
         List {
-            Section { header }.listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
-            Section { planRow.tintedRow(Theme.gpt, bar: false) }
+            Section { top }.listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+            Section { planRow }
             Section {
                 ForEach(shown, id: \.idKey) { a in
+                    let label = a.dict("iq").str("label")
                     NavigationLink { GPTDetail(id: a.int("id")) } label: { GPTRow(a: a) }
-                        .tintedRow(iqColor(a.dict("iq").str("label")))
+                        .gptCard(iqColor(label), tint: label == "降智" ? 0.035 : 0)
                 }
                 if store.loaded && store.accounts.isEmpty { Text("sub2api 里还没有 GPT 账号，点右上角 ＋ 授权登录。").foregroundStyle(.secondary) }
-                if plusCount > 0 {
-                    Button(showPlus ? "隐藏 Plus 账号" : "显示 Plus 账号（\(plusCount)）") { withAnimation { showPlus.toggle() } }
-                        .font(.subheadline)
-                }
-            } header: { Text(showPlus ? "账号" : "Pro 账号") } footer: { Text("智商状态看最近一次糖果题：答对是「正常」，答错是「降智」，请求失败或还没测是「待确认」。连续答错 3 次会被标记。") }
+                else if store.loaded && shown.isEmpty { Text("没有这一类的账号。").foregroundStyle(.secondary) }
+            } header: { Text(showPlus ? "全部账号" : "Pro 账号") } footer: {
+                Text("智商看最近一次糖果题（正确答案 21）：答对是「正常」，答错是「降智」，请求失败或还没测是「待确认」。")
+            }
             if let e = store.error { ErrorBanner(message: e) { Task { await store.load() } } }
         }
         .listStyle(.insetGrouped)
@@ -148,7 +310,6 @@ struct GPTView: View {
                 }.disabled(store.refreshing).help("刷新（连登录设备一起重新查）")
             }
             ToolbarItem(placement: .navigationBarLeading) { Button { showConfig = true } label: { Image(systemName: "gearshape") } }
-            ToolbarItem(placement: .navigationBarLeading) { NavigationLink { GPTGuardView() } label: { Image(systemName: "shield.lefthalf.filled") } }
         }
     }
 
@@ -162,34 +323,117 @@ struct GPTView: View {
             .sorted { (order[$0.dict("iq").str("label")] ?? 3, $0.str("name")) < (order[$1.dict("iq").str("label")] ?? 3, $1.str("name")) }
     }
 
-    private var header: some View {
-        let c = store.counts(visible)
-        return HStack(spacing: 10) {
-            countBox("正常", c.ok, .good)
-            countBox("降智", c.bad, .bad)
-            countBox("待确认", c.unknown, .gray)
-        }.padding(.horizontal, 16).padding(.top, 4)
+    // MARK: 顶部：四格统计 + Pro / 全部
+    private var top: some View {
+        VStack(spacing: 12) {
+            tiles
+            if plusCount > 0 || !filter.isEmpty {
+                HStack(spacing: 10) {
+                    if plusCount > 0 {
+                        Picker("显示哪些账号", selection: $showPlus) {
+                            Text("Pro \(store.accounts.count - plusCount)").tag(false)
+                            Text("全部 \(store.accounts.count)").tag(true)
+                        }
+                        .pickerStyle(.segmented).frame(maxWidth: 240)
+                    }
+                    Spacer(minLength: 0)
+                    if !filter.isEmpty {
+                        Button { withAnimation(.easeInOut(duration: 0.2)) { filter = "" } } label: {
+                            Label("只看「\(filter)」", systemImage: "xmark.circle.fill").font(.caption.weight(.semibold))
+                        }
+                        .buttonStyle(.bordered).controlSize(.small).tint(iqColor(filter))
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 2)
     }
 
-    private func countBox(_ k: String, _ n: Int, _ color: Color) -> some View {
-        Button { filter = filter == k ? "" : k } label: {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(k).font(.caption).foregroundStyle(color)
-                Text("\(n)").font(.system(.title2, design: .rounded).weight(.bold)).foregroundStyle(color)
+    private var tiles: some View {
+        let c = store.counts(visible)
+        let cols = Array(repeating: GridItem(.flexible(), spacing: 10), count: hSize == .regular ? 4 : 2)
+        return LazyVGrid(columns: cols, spacing: 10) {
+            countTile("正常", c.ok, .good, "最近一次答对")
+            countTile("降智", c.bad, .bad, "最近一次答错")
+            countTile("待确认", c.unknown, .gray, "请求失败或还没测")
+            guardTile
+        }
+    }
+
+    private func tileBackground(_ color: Color, on: Bool) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        return shape.fill(Color(.secondarySystemGroupedBackground))
+            .overlay(shape.fill(color.opacity(on ? 0.08 : 0)))
+            .overlay(shape.strokeBorder(on ? color : Color.primary.opacity(0.07), lineWidth: on ? 1.5 : 0.8))
+    }
+
+    private func countTile(_ k: String, _ n: Int, _ color: Color, _ sub: String) -> some View {
+        let on = filter == k
+        let numberColor: Color = n == 0 ? Color.secondary.opacity(0.6) : color == .gray ? .primary : color
+        return Button { withAnimation(.easeInOut(duration: 0.2)) { filter = on ? "" : k } } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Circle().fill(color).frame(width: 7, height: 7)
+                    Text(k).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                }
+                Text("\(n)").font(.system(.title, design: .rounded).weight(.bold)).monospacedDigit().foregroundStyle(numberColor)
+                Text(on ? "正在筛选，再点显示全部" : sub).font(.caption2).foregroundStyle(on ? color : .secondary).lineLimit(1)
             }
             .frame(maxWidth: .infinity, alignment: .leading).padding(12)
-            .background(color.opacity(filter == k ? 0.22 : 0.1), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 14).stroke(filter == k ? color : .clear, lineWidth: 1.5))
-        }.buttonStyle(.plain)
+            .background(tileBackground(color, on: on))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(k) \(n) 个")
     }
 
+    /// 登录守护这一格：几个号在守护，有没有要处理的；点开就是登录守护页
+    private var guardTile: some View {
+        let s = guardSummary
+        let accent: Color = s.alert ? .bad : .brand
+        return NavigationLink { GPTGuardView() } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Image(systemName: "checkmark.shield").font(.caption.weight(.semibold)).foregroundStyle(accent)
+                    Text("登录守护").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                }
+                HStack(alignment: .firstTextBaseline, spacing: 3) {
+                    Text(s.off ? "已关闭" : "\(s.on)").font(.system(s.off ? .title3 : .title, design: .rounded).weight(.bold)).monospacedDigit()
+                        .foregroundStyle(s.off || s.on == 0 ? Color.secondary : .primary)
+                    if !s.off { Text("个号守护中").font(.caption.weight(.medium)).foregroundStyle(.secondary) }
+                }
+                Text(s.sub).font(.caption2.weight(s.alert ? .semibold : .regular)).foregroundStyle(s.alert ? Color.bad : .secondary).lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading).padding(12)
+            .background(tileBackground(accent, on: false))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var guardSummary: (on: Int, off: Bool, alert: Bool, sub: String) {
+        if store.devices.isEmpty { return (0, false, false, "查询中…") }
+        let pro = visible.filter { !isPlus($0) }.compactMap { store.devices[String($0.int("id"))] }
+        let guarded = pro.filter { ["on", "settle"].contains($0.str("guard")) }
+        if pro.contains(where: { $0.str("guard") == "off" }) { return (0, true, false, "点开可以打开") }
+        let unauth = guarded.reduce(0) { $0 + $1.int("unauth") }
+        let idle = pro.filter { $0.str("guard") == "idle" }.count, free = pro.filter { $0.str("guard") == "free" }.count
+        // 最要紧的放前面：有没授权的登录 > 还没授权设备的号 > 不限制的号
+        let parts = [unauth > 0 ? "\(unauth) 个未授权登录" : "", idle > 0 ? "\(idle) 个号还没授权设备" : "", free > 0 ? "\(free) 个不限制" : ""].filter { !$0.isEmpty }
+        let sub = parts.prefix(2).joined(separator: " · ")
+        return (guarded.count, false, unauth > 0, sub.isEmpty ? "只有授权的设备登录着" : sub)
+    }
+
+    // MARK: 定期测试
     private var planRow: some View {
         Group {
             Toggle(isOn: Binding(get: { store.plan.bool("enabled") }, set: { on in savePlan(on, store.plan.int("intervalMinutes")) })) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("定期智商测试")
-                    if store.plan.bool("enabled"), !store.plan.str("nextRunAt").isEmpty {
-                        Text("下次 \(shortTime(store.plan.str("nextRunAt")))").font(.caption).foregroundStyle(.secondary)
+                HStack(spacing: 11) {
+                    IconBadge(systemName: "brain.head.profile", color: store.plan.bool("enabled") ? .brand : .secondary, size: 32)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("定期智商测试").font(.body.weight(.medium))
+                        Text(store.plan.bool("enabled") && !store.plan.str("nextRunAt").isEmpty ? "下次 \(shortTime(store.plan.str("nextRunAt")))" : "在 sub2api 里定时测糖果题")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                 }
             }
@@ -215,7 +459,7 @@ struct GPTView: View {
                 Task { do { try await store.testAll(); toast.show("已开始测试全部账号") } catch { toast.show(error.localizedDescription) } }
             } label: {
                 HStack {
-                    Label("立即测试全部账号", systemImage: "play.circle")
+                    Label("立即测试全部账号", systemImage: "play.circle.fill")
                     Spacer()
                     if store.runID != nil {
                         ProgressView()
@@ -243,38 +487,48 @@ struct GPTView: View {
     }
 }
 
-/// 列表里的一个账号
+/// 列表里的一个账号：头像、名字、状态标签，下面最近几次测试和两条额度
 struct GPTRow: View {
     let a: JSON
     @EnvironmentObject var store: GPTStore
     var body: some View {
         let iq = a.dict("iq")
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 6) {
-                Text(a.str("name").isEmpty ? a.str("email") : a.str("name")).font(.body.weight(.semibold)).lineLimit(1)
-                if !a.str("plan").isEmpty { Tag(text: a.str("plan"), color: .brand) }
-                Spacer()
-                Tag(text: iq.str("label") + (iq.int("consecutiveFails") > 1 && iq.str("label") == "降智" ? " ×\(iq.int("consecutiveFails"))" : ""), color: iqColor(iq.str("label")))
-            }
-            if a.str("email") != a.str("name") && !a.str("email").isEmpty { Text(a.str("email")).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
-            HStack(spacing: 10) {
-                QuotaBar(label: "5h", w: a.dict("fiveHour"), color: .brand)
-                QuotaBar(label: "7d", w: a.dict("sevenDay"), color: .good)
-            }
-            HStack(spacing: 6) {
-                RecentDots(recent: iq["recent"] as? [Bool] ?? [])
-                if let d = store.devices[String(a.int("id"))] {
-                    if !d.str("error").isEmpty { Tag(text: "设备 ?", color: .gray) }
-                    else if ["on", "settle"].contains(d.str("guard")) { Tag(text: "🛡 \(d.int("n")) 台设备" + (d.int("unauth") > 0 ? " · \(d.int("unauth")) 个未授权" : ""), color: d.int("unauth") > 0 ? .bad : .good) }
-                    else { Tag(text: "\(d.int("n")) 台设备" + (d.int("odd") > 0 ? " · \(d.int("odd")) 个异地" : "") + (d.str("guard") == "watch" ? "" : d.str("guard") == "free" ? " · 不限制" : d.str("guard") == "off" ? " · 守护已关" : " · 未设授权"), color: d.int("odd") > 0 ? .bad : .gray) }
+        let color = iqColor(iq.str("label"))
+        let name = a.str("name").isEmpty ? a.str("email") : a.str("name")
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 11) {
+                GPTAvatar(name: name, color: color)
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 6) {
+                        Text(name).font(.body.weight(.semibold)).lineLimit(1)
+                        if !a.str("plan").isEmpty { PlanTag(plan: a.str("plan")) }
+                        Spacer(minLength: 4)
+                        Tag(text: iqText(iq), color: color)
+                    }
+                    if a.str("email") != a.str("name") && !a.str("email").isEmpty {
+                        Text(a.str("email")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    Flow(spacing: 6, lineSpacing: 5) {
+                        StatusDot(state: schedState(a))
+                        if let d = store.devices[String(a.int("id"))] { DeviceChip(d: d) }
+                        ResetTag(r: a.dict("resets"))
+                    }
                 }
-                ResetTag(r: a.dict("resets"))
-                Spacer()
-                if a.str("status") == "error" { Text("出错").font(.caption.weight(.semibold)).foregroundStyle(Color.bad) }
-                else if !a.bool("schedulable") { Text("已暂停调度").font(.caption).foregroundStyle(Color.warn) }
-                else if !a.str("rateLimitResetAt").isEmpty, untilText(a.str("rateLimitResetAt")) != "已重置" { Text("限流中").font(.caption).foregroundStyle(Color.warn) }
             }
-        }.padding(.vertical, 3)
+            HStack(spacing: 8) {
+                RecentDots(recent: iq["recent"] as? [Bool] ?? [])
+                Spacer(minLength: 0)
+                if !a.str("lastUsedAt").isEmpty {
+                    Label(shortTime(a.str("lastUsedAt")), systemImage: "clock").labelStyle(.titleAndIcon)
+                        .font(.caption2).foregroundStyle(.tertiary)
+                }
+            }
+            HStack(spacing: 16) {
+                QuotaBar(label: "5 小时", w: a.dict("fiveHour"), color: .brand)
+                QuotaBar(label: "7 天", w: a.dict("sevenDay"), color: .good)
+            }
+        }
+        .padding(.vertical, 6).padding(.leading, 4)
     }
 }
 
@@ -306,41 +560,72 @@ func resetDetail(_ r: JSON) -> String {
     return "\(r.int("available")) 次" + (exp.isEmpty ? "" : "（" + exp.joined(separator: "、") + "）") + (r.bool("auto") ? " · 自动重置" : "")
 }
 
+/// 额度条：百分比加粗，70% 以上变橙、90% 以上变红，下面是多久后重置
 struct QuotaBar: View {
     let label: String
     let w: JSON
     let color: Color
     var body: some View {
         let used = w["used"] as? Double ?? (w["used"] as? NSNumber)?.doubleValue
-        VStack(alignment: .leading, spacing: 3) {
-            HStack {
-                Text(label).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
-                Spacer()
-                Text(used.map { "\(Int($0.rounded()))%" } ?? "—").font(.caption2.weight(.semibold)).monospacedDigit()
-                    .foregroundStyle((used ?? 0) >= 90 ? Color.bad : .primary)
+        let u = used ?? 0
+        let tone: Color = u >= 90 ? .bad : u >= 70 ? .warn : color
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(label).font(.caption).foregroundStyle(.secondary)
+                Spacer(minLength: 2)
+                Text(used.map { "\(Int($0.rounded()))%" } ?? "—").font(.subheadline.weight(.bold)).monospacedDigit()
+                    .foregroundStyle(u >= 70 ? tone : Color.primary)
             }
             GeometryReader { g in
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Color(.tertiarySystemFill))
-                    Capsule().fill((used ?? 0) >= 90 ? Color.bad : color).frame(width: g.size.width * CGFloat(min(100, max(0, used ?? 0)) / 100))
+                    Capsule().fill(Color.secondary.opacity(0.16))
+                    Capsule().fill(tone).frame(width: g.size.width * CGFloat(min(100, max(0, u)) / 100))
                 }
-            }.frame(height: 5)
-            Text(w.str("resetAt").isEmpty ? " " : untilText(w.str("resetAt"))).font(.system(size: 10)).foregroundStyle(.tertiary).lineLimit(1)
-        }.frame(maxWidth: .infinity)
+            }
+            .frame(height: 6)
+            Text(w.str("resetAt").isEmpty ? " " : untilText(w.str("resetAt"))).font(.caption2).foregroundStyle(.tertiary).lineLimit(1)
+        }
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .combine)
     }
 }
 
+/// 最近 8 次糖果题：绿的答对，红的答错
 struct RecentDots: View {
     let recent: [Bool]
     var body: some View {
         HStack(spacing: 3) {
             ForEach(Array(recent.suffix(8).enumerated()), id: \.offset) { _, ok in
-                RoundedRectangle(cornerRadius: 2).fill(ok ? Color.good : Color.bad).frame(width: 9, height: 9)
+                RoundedRectangle(cornerRadius: 2.5, style: .continuous).fill(ok ? Color.good : Color.bad.opacity(0.85)).frame(width: 8, height: 8)
             }
             if recent.isEmpty { Text("还没测过").font(.caption2).foregroundStyle(.tertiary) }
         }
     }
 }
+
+/// 登录设备上面那块说明：圆角图标、标题、一句话，下面是按钮
+struct GuardCallout<Buttons: View>: View {
+    let icon: String
+    let color: Color
+    let title: String
+    let text: String
+    @ViewBuilder var buttons: Buttons
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 11) {
+                IconBadge(systemName: icon, color: color)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.subheadline.weight(.semibold))
+                    Text(text).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            HStack(spacing: 8) { buttons }.buttonStyle(.bordered).controlSize(.small)
+        }
+        .padding(.vertical, 4)
+    }
+}
+
+// MARK: - 详情
 
 /// 一个账号的详情：额度、测试记录、操作
 struct GPTDetail: View {
@@ -359,23 +644,28 @@ struct GPTDetail: View {
     @State private var confirmDelete = false
 
     private var a: JSON { store.accounts.first { $0.int("id") == id } ?? [:] }
+    private var gState: String { guardInfo.str("state") }
+    private var guarding: Bool { gState == "on" || gState == "settle" }
+    private var watchOnly: Bool { gState == "watch" || gState == "free" }
 
     var body: some View {
         List {
+            Section { hero }
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 6, leading: 6, bottom: 6, trailing: 6))
             Section {
                 row("账号", a.str("email"))
-                row("名称", a.str("name"))
-                row("套餐", a.str("plan"))
+                if !a.str("name").isEmpty && a.str("name") != a.str("email") { row("名称", a.str("name")) }
                 if !a.str("subscriptionExpiresAt").isEmpty { row("订阅到期", shortTime(a.str("subscriptionExpiresAt"))) }
                 row("状态", a.str("status") == "error" ? "出错：\(a.str("error"))" : a.bool("schedulable") ? "正常调度" : "已暂停调度")
                 if !a.str("lastUsedAt").isEmpty { row("最近使用", shortTime(a.str("lastUsedAt"))) }
                 if !a.str("privacy").isEmpty { row("训练数据", a.str("privacy") == "training_off" ? "已关闭" : a.str("privacy")) }
             }
             Section {
-                HStack(spacing: 12) {
+                HStack(spacing: 16) {
                     QuotaBar(label: "5 小时", w: a.dict("fiveHour"), color: .brand)
                     QuotaBar(label: "7 天", w: a.dict("sevenDay"), color: .good)
-                }.padding(.vertical, 4)
+                }.padding(.vertical, 6)
                 row("重置次数", resetDetail(a.dict("resets")))
                 if let q = quota {
                     let cr = q.dict("credits")
@@ -390,127 +680,22 @@ struct GPTDetail: View {
                 Button { act("test") { try await store.testAll([id]); toast.show("已开始测试，稍后刷新查看") } } label: {
                     HStack { Label("测一次智商", systemImage: "brain.head.profile"); Spacer(); if busy == "test" { ProgressView() } }
                 }
-                Toggle("参与调度", isOn: Binding(get: { a.bool("schedulable") }, set: { on in act("sched") { _ = try await api.post("/api/app/gpt/accounts/\(id)/schedulable", ["schedulable": on]); await store.load() } }))
-                Button("删除这个账号", role: .destructive) { confirmDelete = true }
+                Toggle(isOn: Binding(get: { a.bool("schedulable") }, set: { on in act("sched") { _ = try await api.post("/api/app/gpt/accounts/\(id)/schedulable", ["schedulable": on]); await store.load() } })) {
+                    Label("参与调度", systemImage: "arrow.triangle.branch")
+                }
+                Button(role: .destructive) { confirmDelete = true } label: { Label("删除这个账号", systemImage: "trash") }
+            } header: { Text("操作") }
+            Section { deviceSection } header: { Text("登录设备") } footer: {
+                Text("左滑（Mac 上右键）可以退出某台设备。授权认的是这一次登录：设备退出后再登录会变成新的一条，先点「允许新设备登录 10 分钟」再登录就行。")
             }
             Section {
-                if let list = devices {
-                    let place = { (d: JSON) in [d.str("city"), d.str("region"), d.str("country")].filter { !$0.isEmpty }.joined(separator: ", ") }
-                    let marks = guardInfo.dict("devices")
-                    let state = guardInfo.str("state")
-                    let guarding = state == "on" || state == "settle"
-                    let openLeft = max(0, (guardInfo.int("openUntil") - Int(Date().timeIntervalSince1970) + 59) / 60)
-                    let free = state == "free"
-                    let watch = state == "watch" || free
-                    if free {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Label("不限制：这个 Pro 号不限制登录设备，只看数量，不会自动踢", systemImage: "eye").font(.caption).foregroundStyle(.secondary)
-                            Button("恢复限制") {
-                                act("limit") { apply(try await api.post("/api/app/gpt/accounts/\(id)/guard/limit", ["limit": true])); toast.show("已恢复限制，3 分钟后开始守护") }
-                            }.buttonStyle(.bordered).controlSize(.small)
-                        }
-                    } else if watch {
-                        Label("只监测：Plus 账号只看登录设备数量，不用授权，也不会自动踢", systemImage: "eye").font(.caption).foregroundStyle(.secondary)
-                    } else {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Label(state == "on" ? "守护中：没授权的设备每 5 分钟检查一次，自动踢掉" :
-                              state == "settle" ? "刚改过授权，3 分钟后开始踢没授权的设备" :
-                              state == "off" ? "登录守护已关闭（右上角盾牌里打开）" :
-                              "还没授权设备：把你自己的设备点「授权」，其他的会被自动踢掉",
-                              systemImage: guarding ? "shield.lefthalf.filled" : "shield")
-                            .font(.caption).foregroundStyle(state == "on" ? Color.good : .secondary)
-                        Button(openLeft > 0 ? "结束放行（还剩 \(openLeft) 分钟）" : "允许新设备登录 10 分钟") {
-                            act("open") { apply(try await api.post("/api/app/gpt/accounts/\(id)/guard/open", ["minutes": openLeft > 0 ? 0 : 10])); if openLeft == 0 { toast.show("10 分钟内新登录的设备会自动授权") } }
-                        }.buttonStyle(.bordered).controlSize(.small)
-                        Button("不限制这个号") {
-                            act("limit") { apply(try await api.post("/api/app/gpt/accounts/\(id)/guard/limit", ["limit": false])); toast.show("这个号不再限制登录设备") }
-                        }.buttonStyle(.bordered).controlSize(.small)
-                    }
-                    }
-                    ForEach(Array(list.enumerated()), id: \.offset) { _, d in
-                        let mark = (marks[d.str("session_id")] as? String) ?? "no"
-                        let bad = guarding ? (mark == "no" && !d.bool("is_current_device")) : false
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack(spacing: 6) {
-                                Text(d.str("display_name").isEmpty ? "未知设备" : d.str("display_name")).fontWeight(.semibold)
-                                ForEach((d["clients"] as? [String]) ?? [], id: \.self) { c in Tag(text: c, color: c.lowercased().contains("codex") ? .gray : .good) }
-                                Spacer()
-                                Text(signedAgo(d.int("last_signed_in_at"))).font(.caption).foregroundStyle(.secondary)
-                            }
-                            Text([d.str("description"), place(d)].filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(bad ? Color.bad : .secondary)
-                            if d.bool("is_current_device") {
-                                Text("sub2api 在用：这是 sub2api 调用这个账号的登录，永远放行，不能退出").font(.caption2).foregroundStyle(.tertiary)
-                            } else if !watch {
-                                HStack {
-                                    if bad { Text("未授权 · 会被踢").font(.caption2.weight(.semibold)).foregroundStyle(Color.bad) }
-                                    else if mark == "open" { Text("放行中").font(.caption2).foregroundStyle(.secondary) }
-                                    Spacer()
-                                    Button(mark == "allow" ? "✓ 已授权" : "授权") {
-                                        act("allow") {
-                                            apply(try await api.post("/api/app/gpt/accounts/\(id)/guard/allow", ["session_id": d.str("session_id"), "allow": mark != "allow"]))
-                                            toast.show(mark == "allow" ? "已取消授权" : "已授权这台设备")
-                                        }
-                                    }.buttonStyle(.bordered).controlSize(.small).tint(mark == "allow" ? Color.good : nil)
-                                }
-                            } else if mark == "allow" {
-                                Text("已授权 · 恢复限制后继续放行").font(.caption2.weight(.semibold)).foregroundStyle(Color.good)
-                            }
-                        }
-                        .listRowBackground(bad ? Color.bad.opacity(0.08) : mark == "allow" ? Color.good.opacity(0.07) : nil)
-                        .swipeActions {
-                            if !d.bool("is_current_device") { Button("退出", role: .destructive) { revoking = d } }
-                        }
-                        .contextMenu {
-                            if !d.bool("is_current_device") { Button(role: .destructive) { revoking = d } label: { Label("退出这台设备", systemImage: "rectangle.portrait.and.arrow.right") } }
-                        }
-                    }
-                    if list.isEmpty { Text("没有登录着的设备").foregroundStyle(.secondary) }
-                    let rec = guardInfo.list("recent")
-                    if !rec.isEmpty {
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text("这个号最近的守护记录").font(.caption).foregroundStyle(.secondary)
-                            ForEach(Array(rec.enumerated()), id: \.offset) { _, e in
-                                HStack(spacing: 6) {
-                                    GuardActTag(act: e.str("act"))
-                                    Text(e.str("who")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                                    Spacer()
-                                    Text(signedAgo(e.int("t"))).font(.caption2).foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                    }
-                } else if let e = devError {
-                    Text(e).font(.caption).foregroundStyle(Color.bad)
-                } else {
-                    HStack { ProgressView(); Text("正在查…").foregroundStyle(.secondary) }
-                }
-                Button { act("devices") { try await loadDevices(fresh: true) } } label: {
-                    HStack { Label("重新查询", systemImage: "arrow.clockwise"); Spacer(); if busy == "devices" { ProgressView() } }
-                }
-            } header: { Text("登录设备") } footer: { Text("左滑（Mac 上右键）可以退出某台设备。授权认的是这一次登录：设备退出后再登录会变成新的一条，先点「允许新设备登录 10 分钟」再登录就行。") }
-            Section {
-                ForEach(results, id: \.idKey) { r in
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            let o = r.str("outcome")
-                            Tag(text: o == "pass" ? "答对" : o == "quality_fail" ? "答错" : o == "skipped" ? "跳过" : "请求失败", color: o == "pass" ? .good : o == "quality_fail" ? .bad : .gray)
-                            Text(r.str("model")).font(.caption.monospaced()).foregroundStyle(.secondary)
-                            Spacer()
-                            Text(shortTime(r.str("created_at"))).font(.caption).foregroundStyle(.secondary)
-                        }
-                        HStack {
-                            if !r.str("reason").isEmpty { Text(r.str("reason")).font(.caption2).foregroundStyle(.secondary) }
-                            Spacer()
-                            if r.int("duration_ms") > 0 { Text(String(format: "%.1f 秒", Double(r.int("duration_ms")) / 1000)).font(.caption2).foregroundStyle(.tertiary) }
-                        }
-                        if !r.str("detail").isEmpty { Text(r.str("detail")).font(.caption2).foregroundStyle(.tertiary).lineLimit(2) }
-                    }
-                }
+                ForEach(results, id: \.idKey) { r in resultRow(r) }
                 if results.isEmpty { Text("还没有测试记录").foregroundStyle(.secondary) }
             } header: { Text("智商测试记录（糖果题，正确答案 21）") }
         }
         .listStyle(.insetGrouped)
-        .navigationTitle(a.str("name").isEmpty ? "GPT 账号" : a.str("name"))
+        .moduleBackground(Theme.gpt)
+        .navigationTitle("账号详情")
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await loadResults(); await store.load() }
         .task { await loadResults() }
@@ -532,6 +717,163 @@ struct GPTDetail: View {
             Button("取消", role: .cancel) {}
             Button("删除", role: .destructive) { act("del") { _ = try await api.delete("/api/app/gpt/accounts/\(id)"); await store.load(); dismiss() } }
         } message: { Text("会从 sub2api 里删除这个账号，不能恢复。") }
+    }
+
+    /// 顶上：大头像、名字、套餐 / 智商 / 调度状态
+    private var hero: some View {
+        let iq = a.dict("iq")
+        let color = iqColor(iq.str("label"))
+        let name = a.str("name").isEmpty ? a.str("email") : a.str("name")
+        return HStack(spacing: 14) {
+            GPTAvatar(name: name, color: color, size: 54)
+            VStack(alignment: .leading, spacing: 7) {
+                Text(name.isEmpty ? "GPT 账号" : name).font(.title3.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.75)
+                Flow(spacing: 6, lineSpacing: 5) {
+                    if !a.str("plan").isEmpty { PlanTag(plan: a.str("plan")) }
+                    if !iq.str("label").isEmpty { Tag(text: iqText(iq), color: color) }
+                    StatusDot(state: schedState(a))
+                }
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    // MARK: 登录设备
+    @ViewBuilder private var deviceSection: some View {
+        if let list = devices {
+            guardHead
+            ForEach(Array(list.enumerated()), id: \.offset) { _, d in deviceRow(d) }
+            if list.isEmpty { Text("没有登录着的设备").foregroundStyle(.secondary) }
+            recentRows
+        } else if let e = devError {
+            Text(e).font(.caption).foregroundStyle(Color.bad)
+        } else {
+            HStack { ProgressView(); Text("正在查…").foregroundStyle(.secondary) }
+        }
+        Button { act("devices") { try await loadDevices(fresh: true) } } label: {
+            HStack { Label("重新查询", systemImage: "arrow.clockwise"); Spacer(); if busy == "devices" { ProgressView() } }
+        }
+    }
+
+    /// 守护状态：图标、颜色、标题、说明
+    private var guardLook: (icon: String, color: Color, title: String, text: String) {
+        switch gState {
+        case "free": return ("shield.slash", .secondary, "不限制", "这个 Pro 号不限制登录设备，只看数量，不会自动踢。标着「已授权」的设备恢复限制后继续放行。")
+        case "watch": return ("eye", .secondary, "只监测", "Plus 账号只看登录设备数量，不用授权，也不会自动踢；需要的话可以手动退出某台设备。")
+        case "on": return ("checkmark.shield", .good, "守护中", "没授权的设备每 5 分钟检查一次，自动踢掉。")
+        case "settle": return ("checkmark.shield", .good, "马上开始守护", "刚改过授权，3 分钟后开始踢没授权的设备，趁现在把要留的都授权好。")
+        case "off": return ("shield.slash", .secondary, "登录守护已关闭", "在 GPT 页顶上的「登录守护」里打开。")
+        default: return ("shield", .warn, "还没授权设备", "把你自己的设备点「授权」，其他没授权的会被自动踢掉（每 5 分钟检查一次）。")
+        }
+    }
+
+    private var guardHead: some View {
+        let look = guardLook
+        let openLeft = max(0, (guardInfo.int("openUntil") - Int(Date().timeIntervalSince1970) + 59) / 60)
+        return GuardCallout(icon: look.icon, color: look.color, title: look.title, text: look.text) {
+            if gState == "free" {
+                Button("恢复限制") {
+                    act("limit") { apply(try await api.post("/api/app/gpt/accounts/\(id)/guard/limit", ["limit": true])); toast.show("已恢复限制，3 分钟后开始守护") }
+                }
+            } else if gState != "watch" {
+                Button(openLeft > 0 ? "结束放行（\(openLeft) 分钟）" : "允许新设备登录 10 分钟") {
+                    act("open") { apply(try await api.post("/api/app/gpt/accounts/\(id)/guard/open", ["minutes": openLeft > 0 ? 0 : 10])); if openLeft == 0 { toast.show("10 分钟内新登录的设备会自动授权") } }
+                }
+                Button("不限制这个号") {
+                    act("limit") { apply(try await api.post("/api/app/gpt/accounts/\(id)/guard/limit", ["limit": false])); toast.show("这个号不再限制登录设备") }
+                }
+            }
+        }
+        .listRowBackground(Color(.secondarySystemGroupedBackground).overlay(look.color.opacity(look.color == .secondary ? 0.04 : 0.08)))
+    }
+
+    private func place(_ d: JSON) -> String { [d.str("city"), d.str("region"), d.str("country")].filter { !$0.isEmpty }.joined(separator: ", ") }
+
+    private func deviceRow(_ d: JSON) -> some View {
+        let mark = (guardInfo.dict("devices")[d.str("session_id")] as? String) ?? "no"
+        let current = d.bool("is_current_device")
+        let bad = guarding && mark == "no" && !current
+        let iconColor: Color = current ? .brand : bad ? .bad : mark == "allow" ? .good : .secondary
+        return HStack(alignment: .top, spacing: 11) {
+            IconBadge(systemName: "laptopcomputer", color: iconColor)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text(d.str("display_name").isEmpty ? "未知设备" : d.str("display_name")).fontWeight(.semibold)
+                    ForEach((d["clients"] as? [String]) ?? [], id: \.self) { c in Tag(text: c, color: c.lowercased().contains("codex") ? .gray : .good) }
+                    Spacer(minLength: 4)
+                    Text(signedAgo(d.int("last_signed_in_at"))).font(.caption).foregroundStyle(.secondary)
+                }
+                Text([d.str("description"), place(d)].filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(bad ? Color.bad : .secondary)
+                deviceControls(d, mark: mark, bad: bad)
+            }
+        }
+        .padding(.vertical, 2)
+        .listRowBackground(bad ? Color.bad.opacity(0.08) : mark == "allow" ? Color.good.opacity(0.07) : nil)
+        .swipeActions {
+            if !current { Button("退出", role: .destructive) { revoking = d } }
+        }
+        .contextMenu {
+            if !current { Button(role: .destructive) { revoking = d } label: { Label("退出这台设备", systemImage: "rectangle.portrait.and.arrow.right") } }
+        }
+    }
+
+    @ViewBuilder private func deviceControls(_ d: JSON, mark: String, bad: Bool) -> some View {
+        if d.bool("is_current_device") {
+            Text("sub2api 在用：这是 sub2api 调用这个账号的登录，永远放行，不能退出").font(.caption2).foregroundStyle(.tertiary)
+        } else if !watchOnly {
+            HStack {
+                if bad { Text("未授权 · 会被踢").font(.caption2.weight(.semibold)).foregroundStyle(Color.bad) }
+                else if mark == "open" { Text("放行中").font(.caption2).foregroundStyle(.secondary) }
+                Spacer()
+                Button {
+                    act("allow") {
+                        apply(try await api.post("/api/app/gpt/accounts/\(id)/guard/allow", ["session_id": d.str("session_id"), "allow": mark != "allow"]))
+                        toast.show(mark == "allow" ? "已取消授权" : "已授权这台设备")
+                    }
+                } label: {
+                    if mark == "allow" { Label("已授权", systemImage: "checkmark") } else { Text("授权") }
+                }
+                .buttonStyle(.bordered).controlSize(.small).tint(mark == "allow" ? Color.good : nil)
+            }
+        } else if mark == "allow" {
+            Text("已授权 · 恢复限制后继续放行").font(.caption2.weight(.semibold)).foregroundStyle(Color.good)
+        }
+    }
+
+    @ViewBuilder private var recentRows: some View {
+        let rec = guardInfo.list("recent")
+        if !rec.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("这个号最近的守护记录").font(.caption).foregroundStyle(.secondary)
+                ForEach(Array(rec.enumerated()), id: \.offset) { _, e in
+                    HStack(spacing: 6) {
+                        GuardActTag(act: e.str("act"))
+                        Text(e.str("who")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        Spacer(minLength: 4)
+                        Text(signedAgo(e.int("t"))).font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .padding(.vertical, 2)
+        }
+    }
+
+    // MARK: 测试记录
+    private func resultRow(_ r: JSON) -> some View {
+        let o = r.str("outcome")
+        let why = gptReasons[r.str("reason")] ?? r.str("reason")
+        let secs = r.int("duration_ms") > 0 ? String(format: "%.1f 秒 · ", Double(r.int("duration_ms")) / 1000) : ""
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Tag(text: o == "pass" ? "答对" : o == "quality_fail" ? "答错" : o == "skipped" ? "跳过" : "请求失败",
+                    color: o == "pass" ? .good : o == "quality_fail" ? .bad : .gray)
+                Text(r.str("model")).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1)
+                if !why.isEmpty { Text(why).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                Spacer(minLength: 4)
+                Text(secs + shortTime(r.str("created_at"))).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+            }
+            if !r.str("detail").isEmpty { Text(r.str("detail")).font(.caption2).foregroundStyle(.tertiary).lineLimit(1) }
+        }
     }
 
     private func loadDevices(fresh: Bool) async throws {
@@ -669,8 +1011,9 @@ func signedAgo(_ sec: Int) -> String {
     return d < 3600 ? "\(max(1, Int(d / 60))) 分钟前" : d < 86400 ? "\(Int(d / 3600)) 小时前" : "\(Int(d / 86400)) 天前"
 }
 
+// MARK: - 登录守护
 
-/// 登录守护：总开关、立即检查、踢设备的记录
+/// 登录守护：总开关、立即检查、每个 Pro 号的情况、踢设备的记录
 struct GPTGuardView: View {
     @EnvironmentObject var api: API
     @EnvironmentObject var store: GPTStore
@@ -682,9 +1025,18 @@ struct GPTGuardView: View {
     var body: some View {
         List {
             Section {
-                Toggle("打开登录守护（Pro 账号）", isOn: Binding(get: { g.bool("enabled") }, set: { on in
-                    Task { do { g = try await api.post("/api/app/gpt/guard", ["enabled": on]).dict("guard"); toast.show(on ? "登录守护已打开" : "登录守护已关闭"); await store.load() } catch { toast.show(error.localizedDescription) } }
-                }))
+                HStack(spacing: 12) {
+                    IconBadge(systemName: g.bool("enabled") ? "checkmark.shield.fill" : "shield.slash", color: g.bool("enabled") ? .brand : .secondary, size: 40)
+                    Toggle(isOn: Binding(get: { g.bool("enabled") }, set: { on in
+                        Task { do { g = try await api.post("/api/app/gpt/guard", ["enabled": on]).dict("guard"); toast.show(on ? "登录守护已打开" : "登录守护已关闭"); await store.load() } catch { toast.show(error.localizedDescription) } }
+                    })) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(g.bool("enabled") ? "登录守护已打开" : "登录守护已关闭").font(.body.weight(.semibold))
+                            Text(g.int("last") > 0 ? "上次检查 \(signedAgo(g.int("last"))) · 每 5 分钟一次" : "还没检查过").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .padding(.vertical, 4)
                 Button {
                     busy = true
                     Task {
@@ -695,51 +1047,62 @@ struct GPTGuardView: View {
                         } catch { toast.show(error.localizedDescription) }
                         busy = false
                     }
-                } label: { HStack { Label("立即检查一次", systemImage: "checkmark.shield"); Spacer(); if busy { ProgressView() } } }.disabled(busy)
-                if g.int("last") > 0 { LabeledContent("上次检查", value: signedAgo(g.int("last"))) }
+                } label: { HStack { Label("立即检查一次", systemImage: "arrow.clockwise"); Spacer(); if busy { ProgressView() } } }.disabled(busy)
                 if !g.str("error").isEmpty { Text(g.str("error")).font(.caption).foregroundStyle(Color.bad) }
-            } footer: { Text("每 5 分钟检查一次 Pro 账号的登录设备，没授权的自动退出；不想限制的 Pro 号可以在下面点「不限制」。Plus 账号只监测设备数量。账号还没授权任何设备时不会踢；sub2api 自己的登录永远放行。") }
+            } footer: { Text("没授权的登录会被自动退出。账号还没授权任何设备时不会踢；sub2api 自己的登录永远放行；Plus 账号只监测设备数量。") }
             let accts = g.list("accounts")
             if !accts.isEmpty {
                 Section {
-                    ForEach(Array(accts.enumerated()), id: \.offset) { _, r in
-                        let st = stateTag(r.str("state"))
-                        HStack {
-                            NavigationLink { GPTDetail(id: r.int("id")) } label: {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    HStack(spacing: 6) { Tag(text: st.0, color: st.1); Text(r.str("name")).fontWeight(.semibold).lineLimit(1) }
-                                    let line = summary(r)
-                                    if !line.isEmpty { Text(line).font(.caption).foregroundStyle(.secondary) }
-                                }
-                            }
-                            Button(r.str("state") == "free" ? "恢复限制" : "不限制") { limit(r) }
-                                .buttonStyle(.bordered).controlSize(.small).disabled(limiting == r.int("id"))
-                        }
-                    }
+                    ForEach(Array(accts.enumerated()), id: \.offset) { _, r in accountRow(r) }
                 } header: { Text("Pro 账号") } footer: { Text("点账号进去授权设备。「不限制」的号只看设备数量、不踢，已授权的设备会留着，恢复限制后继续放行。") }
             }
             Section("记录") {
                 let log = g.list("log")
-                ForEach(Array(log.enumerated()), id: \.offset) { _, e in
-                    let act = e.str("act")
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack {
-                            GuardActTag(act: act)
-                            Text(e.str("name")).fontWeight(.semibold)
-                            Spacer()
-                            Text(signedAgo(e.int("t"))).font(.caption).foregroundStyle(.secondary)
-                        }
-                        Text(e.str("who") + (e.str("error").isEmpty ? "" : " · " + e.str("error"))).font(.caption).foregroundStyle(.secondary)
-                    }
-                }
+                ForEach(Array(log.enumerated()), id: \.offset) { _, e in logRow(e) }
                 if log.isEmpty { Text("还没有踢过设备").foregroundStyle(.secondary) }
             }
         }
         .listStyle(.insetGrouped)
+        .moduleBackground(Theme.gpt)
         .navigationTitle("登录守护")
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await reload() }
         .task { await reload() }
+    }
+
+    private func accountRow(_ r: JSON) -> some View {
+        let st = stateTag(r.str("state"))
+        let acc = store.accounts.first { $0.int("id") == r.int("id") } ?? [:]
+        return HStack(spacing: 10) {
+            NavigationLink { GPTDetail(id: r.int("id")) } label: {
+                HStack(spacing: 11) {
+                    GPTAvatar(name: r.str("name"), color: iqColor(acc.dict("iq").str("label")), size: 34)
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            Text(r.str("name")).fontWeight(.semibold).lineLimit(1)
+                            Tag(text: st.0, color: st.1)
+                        }
+                        let line = summary(r)
+                        if !line.isEmpty { Text(line).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
+                    }
+                }
+            }
+            Button(r.str("state") == "free" ? "恢复限制" : "不限制") { limit(r) }
+                .buttonStyle(.bordered).controlSize(.small).disabled(limiting == r.int("id"))
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func logRow(_ e: JSON) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                GuardActTag(act: e.str("act"))
+                Text(e.str("name")).font(.subheadline.weight(.semibold)).lineLimit(1)
+                Spacer(minLength: 4)
+                Text(signedAgo(e.int("t"))).font(.caption).foregroundStyle(.secondary)
+            }
+            Text(e.str("who") + (e.str("error").isEmpty ? "" : " · " + e.str("error"))).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+        }
     }
 
     private func reload() async {
@@ -748,11 +1111,11 @@ struct GPTGuardView: View {
 
     private func stateTag(_ s: String) -> (String, Color) {
         switch s {
-        case "on": return ("🛡 守护中", .good)
-        case "settle": return ("🛡 马上开始", .good)
+        case "on": return ("守护中", .good)
+        case "settle": return ("马上开始", .good)
         case "free": return ("不限制", .gray)
         case "off": return ("已关闭", .gray)
-        default: return ("未授权设备", .gray)
+        default: return ("还没授权设备", .warn)
         }
     }
 
@@ -761,7 +1124,7 @@ struct GPTGuardView: View {
         if let n = r["n"] as? Int { p.append("\(n) 台设备") }
         if r.int("allowed") > 0 { p.append("\(r.int("allowed")) 台已授权") }
         if r.int("unauth") > 0 { p.append("\(r.int("unauth")) 个未授权") }
-        if r.int("kicks") > 0 { p.append("踢过 \(r.int("kicks")) 次（最近 \(signedAgo(r.int("lastKick")))）") }
+        p.append(r.int("kicks") > 0 ? "踢过 \(r.int("kicks")) 次 · 最近 \(signedAgo(r.int("lastKick")))" : "还没踢过")
         return p.joined(separator: " · ")
     }
 
